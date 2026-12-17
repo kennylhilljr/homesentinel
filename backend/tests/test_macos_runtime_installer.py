@@ -1,3 +1,5 @@
+import subprocess
+import sys
 from pathlib import Path
 
 
@@ -57,3 +59,85 @@ def test_frontend_launch_agent_does_not_force_wildcard_host():
 def test_frontend_launch_agent_defaults_to_loopback():
     installer = (PROJECT_ROOT / "scripts" / "install-macos-runtime.sh").read_text()
     assert "<key>HOMESENTINEL_FRONTEND_HOST</key><string>${HOMESENTINEL_FRONTEND_HOST:-127.0.0.1}</string>" in installer
+
+
+FAKE_PYTHON = """#!/bin/bash
+# Stub interpreter: reports itself as Python {version}.
+if [ "$1" = "-c" ]; then
+  exec {real} -c 'import sys; raise SystemExit(0 if {version_tuple} >= (3, 11) else 1)'
+fi
+if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
+  mkdir -p "$3/bin"
+  cp "$0" "$3/bin/python"
+  echo "{version}" > "$3/created-by"
+  exit 0
+fi
+exit 0
+"""
+
+
+def _write_fake_python(path, version):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    version_tuple = tuple(int(part) for part in version.split("."))
+    path.write_text(
+        FAKE_PYTHON.format(version=version, version_tuple=version_tuple, real=sys.executable)
+    )
+    path.chmod(0o755)
+
+
+def _run_installer(tmp_path, python_version):
+    home = tmp_path / "home"
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    # Fail at the npm step, before any launch agent is written or loaded.
+    for name in ("node", "npm", "launchctl", "plutil"):
+        stub = stubs / name
+        stub.write_text("#!/bin/bash\nexit 1\n")
+        stub.chmod(0o755)
+    python_bin = stubs / "python3.11"
+    _write_fake_python(python_bin, python_version)
+    env = {
+        "HOME": str(home),
+        "PATH": f"{stubs}:/usr/bin:/bin:/usr/sbin:/sbin",
+        "PYTHON_BIN": str(python_bin),
+        "NODE_BIN": str(stubs / "node"),
+    }
+    result = subprocess.run(
+        ["bash", str(PROJECT_ROOT / "scripts" / "install-macos-runtime.sh")],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    return home / "Library" / "Application Support" / "HomeSentinel", result
+
+
+def test_installer_rejects_python_older_than_311(tmp_path):
+    runtime_root, result = _run_installer(tmp_path, "3.10")
+
+    assert result.returncode != 0
+    assert "Python 3.11 or newer is required" in result.stderr
+    assert not runtime_root.exists()
+
+
+def test_installer_recreates_runtime_venv_built_with_old_python(tmp_path):
+    runtime_root = tmp_path / "home" / "Library" / "Application Support" / "HomeSentinel"
+    _write_fake_python(runtime_root / "venv" / "bin" / "python", "3.10")
+
+    _, result = _run_installer(tmp_path, "3.11")
+
+    assert (runtime_root / "venv" / "created-by").read_text().strip() == "3.11"
+    backups = list(runtime_root.glob("venv.*.bak"))
+    assert len(backups) == 1
+    assert (backups[0] / "bin" / "python").exists()
+    assert not (tmp_path / "home" / "Library" / "LaunchAgents" / "com.homesentinel.backend.plist").exists()
+
+
+def test_installer_keeps_runtime_venv_built_with_supported_python(tmp_path):
+    runtime_root = tmp_path / "home" / "Library" / "Application Support" / "HomeSentinel"
+    _write_fake_python(runtime_root / "venv" / "bin" / "python", "3.11")
+
+    _, result = _run_installer(tmp_path, "3.11")
+
+    assert not (runtime_root / "venv" / "created-by").exists()
+    assert not list(runtime_root.glob("venv.*.bak"))

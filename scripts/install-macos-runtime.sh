@@ -18,6 +18,15 @@ USER_DOMAIN="gui/$(id -u)"
 PYTHON_BIN="${PYTHON_BIN:-$(command -v python3.11 || command -v python3)}"
 NODE_BIN="${NODE_BIN:-$(command -v node)}"
 
+python_is_supported() {
+  "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)'
+}
+
+if ! python_is_supported "$PYTHON_BIN"; then
+  echo "Python 3.11 or newer is required ($PYTHON_BIN is older)." >&2
+  exit 1
+fi
+
 mkdir -p "$APP_ROOT" "$DATA_ROOT" "$LOG_ROOT" "$AGENT_ROOT" "$BACKUP_ROOT"
 
 for plist in "$BACKEND_PLIST" "$FRONTEND_PLIST"; do
@@ -40,6 +49,9 @@ if [ ! -f "$DATABASE_PATH" ] && [ -f "$SOURCE_ROOT/backend/homesentinel.db" ]; t
   cp -p "$SOURCE_ROOT/backend/homesentinel.db" "$DATABASE_PATH"
 fi
 
+if [ -x "$RUNTIME_ROOT/venv/bin/python" ] && ! python_is_supported "$RUNTIME_ROOT/venv/bin/python"; then
+  mv "$RUNTIME_ROOT/venv" "$RUNTIME_ROOT/venv.$(date +%s).bak"
+fi
 if [ ! -x "$RUNTIME_ROOT/venv/bin/python" ]; then
   "$PYTHON_BIN" -m venv "$RUNTIME_ROOT/venv"
 fi
