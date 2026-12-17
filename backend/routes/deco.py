@@ -528,15 +528,25 @@ async def get_wifi_config() -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"Failed to fetch WiFi config: {str(e)}")
 
 
+BAND_STEERING_UNSUPPORTED_MESSAGE = "Changing band steering isn't supported"
+
+
 @router.put("/wifi-config")
-async def update_wifi_config() -> Dict[str, Any]:
+async def update_wifi_config(request: Request) -> Dict[str, Any]:
     """
     WiFi configuration changes (SSID, password, band steering) are not supported yet.
 
-    The router write payload is unconfirmed, so this endpoint never contacts the
-    router and always responds with 501 Not Implemented. The request body is not
-    parsed, so empty or malformed bodies get the same 501.
+    A JSON object body containing band_steering gets 400: band steering is not
+    writable through this API. Anything else gets 501 Not Implemented because the
+    router write payload for SSID and password is unconfirmed. This endpoint
+    never contacts the router.
     """
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if isinstance(body, dict) and "band_steering" in body:
+        raise HTTPException(status_code=400, detail=BAND_STEERING_UNSUPPORTED_MESSAGE)
     raise HTTPException(status_code=501, detail=WIFI_UPDATE_UNSUPPORTED_MESSAGE)
 
 

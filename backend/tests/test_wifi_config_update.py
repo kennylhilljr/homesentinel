@@ -89,7 +89,26 @@ def test_service_update_keeps_cached_wifi_config():
     _assert_router_never_called(mock_client)
 
 
-@pytest.mark.parametrize("body", UPDATE_CASES + [{}])
+@pytest.mark.parametrize(
+    "body",
+    [{"band_steering": True}, {"band_steering": False}, {"ssid": "NewNetwork", "band_steering": False}],
+)
+def test_put_wifi_config_rejects_band_steering_with_400(api_client, body):
+    mock_client = Mock()
+    deco_routes.deco_service = DecoService(deco_client=mock_client)
+    mock_client.reset_mock()
+
+    response = TestClient(api_client).put("/api/deco/wifi-config", json=body)
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Changing band steering isn't supported"}
+    _assert_router_never_called(mock_client)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [case for case in UPDATE_CASES if "band_steering" not in case] + [{}, ["band_steering"]],
+)
 def test_put_wifi_config_returns_501_without_router_call(api_client, body):
     mock_client = Mock()
     deco_routes.deco_service = DecoService(deco_client=mock_client)
