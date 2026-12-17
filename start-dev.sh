@@ -26,6 +26,11 @@ if [ -z "$PYTHON_BIN" ]; then
     exit 1
 fi
 
+if ! "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)'; then
+    echo "Python 3.11 or newer is required ($PYTHON_BIN is older)."
+    exit 1
+fi
+
 if [ -x backend/.venv/bin/python ]; then
     if ! backend/.venv/bin/python - <<'PY'
 import sys
