@@ -5,28 +5,28 @@
   padding: 20px;
 }
 
-.editor-container {
+.wifi-config-editor .editor-container {
   background: white;
   border-radius: 8px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
   padding: 30px;
 }
 
-.editor-container h2 {
+.wifi-config-editor .editor-container h2 {
   margin: 0 0 10px 0;
   color: #1f2937;
   font-size: 24px;
   font-weight: 600;
 }
 
-.editor-description {
+.wifi-config-editor .editor-description {
   color: #6b7280;
   margin: 0 0 25px 0;
   font-size: 14px;
 }
 
 /* Loading State */
-.editor-loading {
+.wifi-config-editor .editor-loading {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -34,7 +34,7 @@
   padding: 60px 20px;
 }
 
-.spinner {
+.wifi-config-editor .spinner {
   border: 3px solid #e5e7eb;
   border-top: 3px solid #3b82f6;
   border-radius: 50%;
@@ -49,7 +49,7 @@
   100% { transform: rotate(360deg); }
 }
 
-.editor-loading p {
+.wifi-config-editor .editor-loading p {
   color: #6b7280;
   margin: 0;
   font-size: 14px;
@@ -57,7 +57,7 @@
 
 /* Messages */
 .editor-error,
-.editor-notice {
+.wifi-config-editor .editor-notice {
   display: flex;
   gap: 12px;
   padding: 12px 16px;
@@ -67,20 +67,20 @@
   align-items: flex-start;
 }
 
-.editor-error {
+.wifi-config-editor .editor-error {
   background-color: #fee2e2;
   border: 1px solid #fecaca;
   color: #991b1b;
 }
 
-.editor-notice {
+.wifi-config-editor .editor-notice {
   background-color: #dbeafe;
   border: 1px solid #bfdbfe;
   color: #1e40af;
 }
 
 .error-icon,
-.notice-icon {
+.wifi-config-editor .notice-icon {
   flex-shrink: 0;
   font-weight: bold;
   font-size: 16px;
@@ -88,35 +88,35 @@
 }
 
 .error-text,
-.notice-text {
+.wifi-config-editor .notice-text {
   flex: 1;
   line-height: 1.4;
 }
 
 /* Read-only settings */
-.editor-readonly {
+.wifi-config-editor .editor-readonly {
   display: flex;
   flex-direction: column;
   gap: 24px;
 }
 
-.form-group {
+.wifi-config-editor .form-group {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-.readonly-value {
+.wifi-config-editor .readonly-value {
   margin: 0;
   font-size: 16px;
   color: #111827;
 }
 
-.band-steering-group {
+.wifi-config-editor .band-steering-group {
   gap: 12px;
 }
 
-.form-label {
+.wifi-config-editor .form-label {
   font-weight: 600;
   color: #1f2937;
   font-size: 14px;
@@ -124,20 +124,20 @@
   gap: 4px;
 }
 
-.field-hint {
+.wifi-config-editor .field-hint {
   font-size: 12px;
   color: #9ca3af;
   margin: 0;
 }
 
 /* Form Actions */
-.form-actions {
+.wifi-config-editor .form-actions {
   display: flex;
   gap: 12px;
   padding-top: 12px;
 }
 
-.btn {
+.wifi-config-editor .btn {
   padding: 10px 16px;
   border: none;
   border-radius: 6px;
@@ -148,18 +148,18 @@
   flex: 1;
 }
 
-.btn:disabled {
+.wifi-config-editor .btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 
-.btn-secondary {
+.wifi-config-editor .btn-secondary {
   background-color: #f3f4f6;
   color: #1f2937;
   border: 1px solid #d1d5db;
 }
 
-.btn-secondary:hover:not(:disabled) {
+.wifi-config-editor .btn-secondary:hover:not(:disabled) {
   background-color: #e5e7eb;
 }
 
@@ -169,15 +169,15 @@
     padding: 12px;
   }
 
-  .editor-container {
+  .wifi-config-editor .editor-container {
     padding: 20px;
   }
 
-  .editor-container h2 {
+  .wifi-config-editor .editor-container h2 {
     font-size: 20px;
   }
 
-  .form-actions {
+  .wifi-config-editor .form-actions {
     flex-direction: column-reverse;
   }
 }
