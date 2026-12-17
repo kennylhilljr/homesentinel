@@ -5,6 +5,11 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    ignore:
+      # numpy 2.5+ requires Python >= 3.12; the CI matrix and the Docker image run
+      # 3.10/3.11. Drop this when the backend moves to Python 3.12.
+      - dependency-name: numpy
+        versions: [">=2.5"]
   - package-ecosystem: npm
     directory: /frontend
     schedule:
