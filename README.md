@@ -225,7 +225,7 @@ erDiagram
 ## Prerequisites
 
 - Python 3.10 or higher
-- Node.js 18+ and npm
+- Node.js 22.12+ (or 24+) and npm (Vite 8 and Vitest 5 need it)
 - OpenSSL (for HTTPS certificate generation)
 - `speedtest` (Ookla CLI, firmware 2.4.0+) on the Chester router, plus SSH access to it (for speed tests)
 - Docker & Docker Compose (optional, for containerized deployment)
