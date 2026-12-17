@@ -1,4 +1,5 @@
 .wifi-config-editor {
+  box-sizing: border-box;
   width: 100%;
   max-width: 800px;
   margin: 0 auto;
@@ -56,7 +57,7 @@
 }
 
 /* Messages */
-.editor-error,
+.wifi-config-editor .editor-error,
 .wifi-config-editor .editor-notice {
   display: flex;
   gap: 12px;
@@ -79,7 +80,7 @@
   color: #1e40af;
 }
 
-.error-icon,
+.wifi-config-editor .error-icon,
 .wifi-config-editor .notice-icon {
   flex-shrink: 0;
   font-weight: bold;
@@ -87,7 +88,7 @@
   line-height: 1.4;
 }
 
-.error-text,
+.wifi-config-editor .error-text,
 .wifi-config-editor .notice-text {
   flex: 1;
   line-height: 1.4;
