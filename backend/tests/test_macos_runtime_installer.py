@@ -141,3 +141,14 @@ def test_installer_keeps_runtime_venv_built_with_supported_python(tmp_path):
 
     assert not (runtime_root / "venv" / "created-by").exists()
     assert not list(runtime_root.glob("venv.*.bak"))
+
+
+def test_installer_recreates_runtime_venv_with_dangling_python(tmp_path):
+    runtime_root = tmp_path / "home" / "Library" / "Application Support" / "HomeSentinel"
+    (runtime_root / "venv" / "bin").mkdir(parents=True)
+    (runtime_root / "venv" / "bin" / "python").symlink_to(tmp_path / "missing-python")
+
+    _run_installer(tmp_path, "3.11")
+
+    assert (runtime_root / "venv" / "created-by").read_text().strip() == "3.11"
+    assert len(list(runtime_root.glob("venv.*.bak"))) == 1

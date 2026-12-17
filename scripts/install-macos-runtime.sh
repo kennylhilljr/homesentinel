@@ -23,7 +23,7 @@ python_is_supported() {
 }
 
 if ! python_is_supported "$PYTHON_BIN"; then
-  echo "Python 3.11 or newer is required ($PYTHON_BIN is older)." >&2
+  echo "Python 3.11 or newer is required (PYTHON_BIN=${PYTHON_BIN:-unset} is missing or older)." >&2
   exit 1
 fi
 
@@ -49,7 +49,7 @@ if [ ! -f "$DATABASE_PATH" ] && [ -f "$SOURCE_ROOT/backend/homesentinel.db" ]; t
   cp -p "$SOURCE_ROOT/backend/homesentinel.db" "$DATABASE_PATH"
 fi
 
-if [ -x "$RUNTIME_ROOT/venv/bin/python" ] && ! python_is_supported "$RUNTIME_ROOT/venv/bin/python"; then
+if [ -e "$RUNTIME_ROOT/venv" ] && ! python_is_supported "$RUNTIME_ROOT/venv/bin/python" 2>/dev/null; then
   mv "$RUNTIME_ROOT/venv" "$RUNTIME_ROOT/venv.$(date +%s).bak"
 fi
 if [ ! -x "$RUNTIME_ROOT/venv/bin/python" ]; then
