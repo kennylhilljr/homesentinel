@@ -1,6 +1,6 @@
 # HomeSentinel
 
-![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)
+![Python 3.11+](https://img.shields.io/badge/Python-3.11+-3776AB?logo=python&logoColor=white)
 ![React 18](https://img.shields.io/badge/React-18.2-61DAFB?logo=react&logoColor=black)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.162-009688?logo=fastapi&logoColor=white)
 ![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white)
@@ -201,7 +201,7 @@ erDiagram
 ## Technology Stack
 
 ### Backend
-- **Runtime**: Python 3.10+
+- **Runtime**: Python 3.11+
 - **Framework**: FastAPI 0.162 with HTTPS (self-signed certs)
 - **Database**: SQLite with WAL journal mode + write locking
 - **Auth**: API key middleware (`X-API-Key`), OAuth 2.0 (Alexa account linking)
@@ -218,13 +218,13 @@ erDiagram
 
 ### Infrastructure
 - **Containerization**: Docker Compose (backend + frontend)
-- **CI/CD**: GitHub Actions (backend tests on Python 3.10/3.11; frontend tests and build on Node 22)
+- **CI/CD**: GitHub Actions (backend tests on Python 3.11; frontend tests and build on Node 22)
 - **Cloud**: AWS Lambda (Alexa Smart Home Skill v3)
 - **HTTPS**: Auto-generated self-signed certificates
 
 ## Prerequisites
 
-- Python 3.10 or higher
+- Python 3.11 or higher
 - Node.js `^22.22.2 || ^24.15.0 || >=26.0.0` and npm (jsdom 31, Vite 8 and Vitest 5 need it)
 - OpenSSL (for HTTPS certificate generation)
 - `speedtest` (Ookla CLI, firmware 2.4.0+) on the Chester router, plus SSH access to it (for speed tests)
