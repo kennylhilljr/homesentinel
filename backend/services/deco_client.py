@@ -1066,6 +1066,58 @@ class DecoClient:
                 json.dumps({"operation": "read"})
             )
 
+    # Main WiFi bands in admin/wireless?form=wlan; see tests/fixtures/deco_wlan_read.json.
+    WIFI_HOST_BANDS = ("band2_4", "band5_1", "band6")
+
+    def update_wifi_settings(self, ssid: Optional[str] = None, password: Optional[str] = None) -> List[str]:
+        """Write a new SSID and/or password to every main (host) WiFi band.
+
+        Reads admin/wireless?form=wlan first and writes only to the bands in
+        WIFI_HOST_BANDS that have a host block, sending only the keys whose value
+        changes. The router stores ssid and password base64-encoded. Guest, IoT
+        and MLO networks are not touched.
+
+        Returns the band keys that were written (empty if nothing changed).
+
+        Raises:
+            NotImplementedError: In cloud mode; the write needs the local API.
+        """
+        if self.use_cloud:
+            raise NotImplementedError("WiFi writes require the local Deco API")
+
+        wanted = {}
+        if ssid is not None:
+            wanted["ssid"] = base64.b64encode(ssid.encode("utf-8")).decode("ascii")
+        if password is not None:
+            wanted["password"] = base64.b64encode(password.encode("utf-8")).decode("ascii")
+
+        # Hold the local API lock for the read and the write so no other local
+        # session (topology, client list) can invalidate this one in between.
+        with _local_api_lock:
+            current = self.get_wifi_settings()
+            params: Dict[str, Any] = {}
+            host_bands = 0
+            for band in self.WIFI_HOST_BANDS:
+                band_data = current.get(band) if isinstance(current, dict) else None
+                host = band_data.get("host") if isinstance(band_data, dict) else None
+                if not isinstance(host, dict):
+                    continue
+                host_bands += 1
+                changes = {key: value for key, value in wanted.items() if host.get(key) != value}
+                if changes:
+                    params[band] = {"host": changes}
+
+            if not host_bands:
+                raise APIConnectionError("Router WiFi settings have no main (host) band to update")
+
+            if params:
+                self._local_encrypted_request(
+                    "admin/wireless?form=wlan",
+                    json.dumps({"operation": "write", "params": params})
+                )
+                logger.info(f"Wrote WiFi settings ({', '.join(sorted(wanted))}) to bands: {', '.join(params)}")
+        return list(params)
+
     def get_network_performance(self) -> Dict[str, Any]:
         """Fetch CPU/memory usage from local Deco API."""
         if self.use_cloud:
