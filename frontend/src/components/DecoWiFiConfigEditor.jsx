@@ -2,13 +2,6 @@ import React, { useState, useEffect } from 'react';
 import { buildUrl } from '../utils/apiConfig';
 import './DecoWiFiConfigEditor.css';
 
-/**
- * Message shown by read-only WiFi views (DecoWiFiQoSView) that don't offer a
- * save action. The editor below can change the SSID and password itself.
- */
-export const WIFI_CHANGES_UNSUPPORTED_MESSAGE =
-  "WiFi changes aren't supported yet; change them in the Deco app";
-
 const SSID_MAX_BYTES = 32;
 const PASSWORD_MIN_LENGTH = 8;
 const PASSWORD_MAX_LENGTH = 63;
