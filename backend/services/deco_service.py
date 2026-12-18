@@ -12,11 +12,21 @@ from services.deco_client import DecoClient, InvalidCredentialsError, APIConnect
 logger = logging.getLogger(__name__)
 
 
-WIFI_UPDATE_UNSUPPORTED_MESSAGE = "WiFi changes aren't supported yet; change them in the Deco app"
+WIFI_UPDATE_UNSUPPORTED_MESSAGE = (
+    "WiFi changes need the local Deco API (DECO_MODE=local); change them in the Deco app"
+)
+BAND_STEERING_UNSUPPORTED_MESSAGE = "Changing band steering isn't supported"
+
+# Main WiFi bands in admin/wireless?form=wlan and their display labels.
+WIFI_HOST_BAND_LABELS = (("band2_4", "2.4 GHz"), ("band5_1", "5 GHz"), ("band6", "6 GHz"))
+
+
+class WiFiConfigValidationError(ValueError):
+    """Raised for a WiFi change request that is rejected before contacting the router."""
 
 
 class WiFiUpdateNotSupportedError(NotImplementedError):
-    """Raised when a WiFi configuration change is requested; writes are not supported yet."""
+    """Raised when a WiFi change is requested but the Deco client can't write it (cloud mode)."""
 
 
 class DecoService:
@@ -672,6 +682,17 @@ class DecoService:
         Returns:
             Enriched WiFi config dictionary
         """
+        # Local API shape: band2_4/band5_1/band6 -> host with base64 ssid
+        # (tests/fixtures/deco_wlan_read.json).
+        hosts = {}
+        for band, _label in WIFI_HOST_BAND_LABELS:
+            band_data = raw_config.get(band)
+            host = band_data.get("host") if isinstance(band_data, dict) else None
+            if isinstance(host, dict):
+                hosts[band] = host
+        if hosts:
+            return self._enrich_nested_wifi_config(raw_config, hosts)
+
         # Extract SSID(s)
         ssid = raw_config.get("ssid") or raw_config.get("SSID") or "Unknown"
 
@@ -708,6 +729,33 @@ class DecoService:
         }
 
         return enriched_config
+
+    def _enrich_nested_wifi_config(
+        self, raw_config: Dict[str, Any], hosts: Dict[str, Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        """Build the enriched WiFi config from the per-band host blocks."""
+        ssid = next(
+            (DecoClient._decode_alias(h["ssid"]) for h in hosts.values() if h.get("ssid")),
+            "Unknown",
+        )
+        bands = [label for band, label in WIFI_HOST_BAND_LABELS if hosts.get(band, {}).get("enable")]
+
+        def channel(band: str) -> Optional[str]:
+            if band not in hosts:
+                return None
+            return str(hosts[band].get("channel") or "Auto")
+
+        return {
+            "ssid": str(ssid),
+            "bands": bands,
+            "channel_2_4ghz": channel("band2_4") or "Auto",
+            "channel_5ghz": channel("band5_1") or "Auto",
+            "channel_6ghz": channel("band6"),
+            # The wlan form has no band steering field.
+            "band_steering_enabled": False,
+            "last_updated": datetime.now().isoformat(),
+            "raw_data": raw_config,
+        }
 
     def _build_qos_from_clients(self, clients: List[Dict[str, Any]]) -> Dict[str, Any]:
         """
@@ -750,15 +798,39 @@ class DecoService:
         band_steering: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """
-        WiFi configuration changes are not supported yet.
+        Change the SSID and/or password of every main WiFi band.
 
-        The Deco write payload for SSID, password and band steering on
-        admin/wireless?form=wlan is unconfirmed, and a wrong payload could
-        disconnect every device on the network. This method never calls the
-        router; it always raises WiFiUpdateNotSupportedError.
+        Validates the input before contacting the router, then calls
+        DecoClient.update_wifi_settings. Band steering can't be changed.
+        The WiFi config cache is cleared after any write attempt.
+
+        Returns:
+            {"changed_bands": [...]} with the band keys that were written.
 
         Raises:
-            WiFiUpdateNotSupportedError: Always.
+            WiFiConfigValidationError: Invalid input (band steering, nothing to change, bad SSID or password).
+            WiFiUpdateNotSupportedError: The client can't write WiFi settings (cloud mode).
+            InvalidCredentialsError / APIConnectionError: From the router.
         """
-        logger.warning("Rejected WiFi config update: WiFi changes are not supported yet")
-        raise WiFiUpdateNotSupportedError(WIFI_UPDATE_UNSUPPORTED_MESSAGE)
+        if band_steering is not None:
+            raise WiFiConfigValidationError(BAND_STEERING_UNSUPPORTED_MESSAGE)
+        if ssid is None and password is None:
+            raise WiFiConfigValidationError("Provide a new ssid and/or password")
+        if ssid is not None and (not isinstance(ssid, str) or not 1 <= len(ssid.encode("utf-8")) <= 32):
+            raise WiFiConfigValidationError("SSID must be 1 to 32 bytes")
+        if password is not None and (
+            not isinstance(password, str)
+            or not 8 <= len(password) <= 63
+            or not all(" " <= ch <= "~" for ch in password)
+        ):
+            raise WiFiConfigValidationError("Password must be 8 to 63 printable ASCII characters")
+
+        try:
+            changed_bands = self.deco_client.update_wifi_settings(ssid=ssid, password=password)
+        except NotImplementedError as e:
+            raise WiFiUpdateNotSupportedError(WIFI_UPDATE_UNSUPPORTED_MESSAGE) from e
+        finally:
+            self._wifi_config_cache = None
+            self._wifi_config_timestamp = None
+
+        return {"changed_bands": changed_bands}

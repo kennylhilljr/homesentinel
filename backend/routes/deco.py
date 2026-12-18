@@ -11,7 +11,13 @@ import asyncio
 import logging
 import time
 
-from services.deco_service import WIFI_UPDATE_UNSUPPORTED_MESSAGE
+from services.deco_client import InvalidCredentialsError
+from services.deco_service import (
+    BAND_STEERING_UNSUPPORTED_MESSAGE,
+    WIFI_UPDATE_UNSUPPORTED_MESSAGE,
+    WiFiConfigValidationError,
+    WiFiUpdateNotSupportedError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -506,20 +512,7 @@ async def get_wifi_config() -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail="Deco service not initialized")
 
     try:
-        wifi_config = deco_service.get_wifi_config()
-
-        return {
-            "ssid": wifi_config.get("ssid"),
-            "bands": wifi_config.get("bands"),
-            "channel_2_4ghz": wifi_config.get("channel_2_4ghz"),
-            "channel_5ghz": wifi_config.get("channel_5ghz"),
-            "channel_6ghz": wifi_config.get("channel_6ghz"),
-            "band_steering_enabled": wifi_config.get("band_steering_enabled"),
-            "timestamp": wifi_config.get("last_updated"),
-            "cache_info": {
-                "ttl_seconds": deco_service.CACHE_TTL,
-            },
-        }
+        return _wifi_config_response(deco_service.get_wifi_config())
 
     except Exception as e:
         logger.error(f"Failed to fetch WiFi config: {e}")
@@ -528,26 +521,66 @@ async def get_wifi_config() -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"Failed to fetch WiFi config: {str(e)}")
 
 
-BAND_STEERING_UNSUPPORTED_MESSAGE = "Changing band steering isn't supported"
+def _wifi_config_response(wifi_config: Dict[str, Any]) -> Dict[str, Any]:
+    """Public fields of an enriched WiFi config (never raw_data)."""
+    return {
+        "ssid": wifi_config.get("ssid"),
+        "bands": wifi_config.get("bands"),
+        "channel_2_4ghz": wifi_config.get("channel_2_4ghz"),
+        "channel_5ghz": wifi_config.get("channel_5ghz"),
+        "channel_6ghz": wifi_config.get("channel_6ghz"),
+        "band_steering_enabled": wifi_config.get("band_steering_enabled"),
+        "timestamp": wifi_config.get("last_updated"),
+        "cache_info": {
+            "ttl_seconds": deco_service.CACHE_TTL,
+        },
+    }
 
 
 @router.put("/wifi-config")
 async def update_wifi_config(request: Request) -> Dict[str, Any]:
     """
-    WiFi configuration changes (SSID, password, band steering) are not supported yet.
+    Change the WiFi SSID and/or password on every main band (2.4/5/6 GHz).
 
-    A JSON object body containing band_steering gets 400: band steering is not
-    writable through this API. Anything else gets 501 Not Implemented because the
-    router write payload for SSID and password is unconfirmed. This endpoint
-    never contacts the router.
+    Body: {"ssid": "..."} and/or {"password": "..."}. Only changed values are
+    written to the router. band_steering gets 400 (not writable). Invalid input
+    gets 400 before the router is contacted. Cloud mode gets 501.
+
+    Returns:
+        {"success": true, "changed_bands": [...], "updated_config": {...} or null}
     """
     try:
         body = await request.json()
     except Exception:
         body = None
-    if isinstance(body, dict) and "band_steering" in body:
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Request body must be a JSON object")
+    if "band_steering" in body:
         raise HTTPException(status_code=400, detail=BAND_STEERING_UNSUPPORTED_MESSAGE)
-    raise HTTPException(status_code=501, detail=WIFI_UPDATE_UNSUPPORTED_MESSAGE)
+    if deco_service is None:
+        raise HTTPException(status_code=500, detail="Deco service not initialized")
+
+    try:
+        result = deco_service.update_wifi_config(ssid=body.get("ssid"), password=body.get("password"))
+    except WiFiConfigValidationError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except WiFiUpdateNotSupportedError:
+        raise HTTPException(status_code=501, detail=WIFI_UPDATE_UNSUPPORTED_MESSAGE)
+    except InvalidCredentialsError as e:
+        logger.error(f"WiFi config update failed: {e}")
+        raise HTTPException(status_code=401, detail="Not authenticated with Deco API")
+    except Exception as e:
+        logger.error(f"WiFi config update failed: {e}")
+        raise HTTPException(status_code=502, detail=f"Failed to update WiFi config: {e}")
+
+    # Devices (and possibly this host) reconnect after a change, so the re-read may fail.
+    try:
+        updated_config = _wifi_config_response(deco_service.get_wifi_config())
+    except Exception as e:
+        logger.warning(f"Re-reading WiFi config after update failed: {e}")
+        updated_config = None
+
+    return {"success": True, "changed_bands": result["changed_bands"], "updated_config": updated_config}
 
 
 @router.get("/qos")

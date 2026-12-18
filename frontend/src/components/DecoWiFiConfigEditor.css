@@ -58,7 +58,7 @@
 
 /* Messages */
 .wifi-config-editor .editor-error,
-.wifi-config-editor .editor-notice {
+.wifi-config-editor .editor-success {
   display: flex;
   gap: 12px;
   padding: 12px 16px;
@@ -74,14 +74,14 @@
   color: #991b1b;
 }
 
-.wifi-config-editor .editor-notice {
-  background-color: #dbeafe;
-  border: 1px solid #bfdbfe;
-  color: #1e40af;
+.wifi-config-editor .editor-success {
+  background-color: #dcfce7;
+  border: 1px solid #bbf7d0;
+  color: #166534;
 }
 
 .wifi-config-editor .error-icon,
-.wifi-config-editor .notice-icon {
+.wifi-config-editor .success-icon {
   flex-shrink: 0;
   font-weight: bold;
   font-size: 16px;
@@ -89,13 +89,13 @@
 }
 
 .wifi-config-editor .error-text,
-.wifi-config-editor .notice-text {
+.wifi-config-editor .success-text {
   flex: 1;
   line-height: 1.4;
 }
 
-/* Read-only settings */
-.wifi-config-editor .editor-readonly {
+/* Form */
+.wifi-config-editor .editor-form {
   display: flex;
   flex-direction: column;
   gap: 24px;
@@ -125,9 +125,44 @@
   gap: 4px;
 }
 
+.wifi-config-editor .field-optional {
+  font-weight: 400;
+  color: #9ca3af;
+  font-size: 13px;
+}
+
+.wifi-config-editor .form-input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  font-size: 14px;
+  font-family: inherit;
+  transition: all 0.2s ease;
+}
+
+.wifi-config-editor .form-input:focus {
+  outline: none;
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.1);
+}
+
+.wifi-config-editor .form-input:disabled {
+  background-color: #f3f4f6;
+  color: #9ca3af;
+  cursor: not-allowed;
+}
+
 .wifi-config-editor .field-hint {
   font-size: 12px;
   color: #9ca3af;
+  margin: 0;
+}
+
+.wifi-config-editor .field-error {
+  font-size: 12px;
+  color: #dc2626;
   margin: 0;
 }
 
@@ -154,6 +189,16 @@
   cursor: not-allowed;
 }
 
+.wifi-config-editor .btn-primary {
+  background-color: #3b82f6;
+  color: white;
+}
+
+.wifi-config-editor .btn-primary:hover:not(:disabled) {
+  background-color: #2563eb;
+  box-shadow: 0 4px 12px rgba(59, 130, 246, 0.3);
+}
+
 .wifi-config-editor .btn-secondary {
   background-color: #f3f4f6;
   color: #1f2937;
@@ -162,6 +207,98 @@
 
 .wifi-config-editor .btn-secondary:hover:not(:disabled) {
   background-color: #e5e7eb;
+}
+
+/* Confirmation Dialog */
+.wifi-config-editor .dialog-overlay {
+  box-sizing: border-box;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-color: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1000;
+  padding: 20px;
+}
+
+.wifi-config-editor .dialog-container {
+  box-sizing: border-box;
+  background: white;
+  border-radius: 8px;
+  box-shadow: 0 20px 25px rgba(0, 0, 0, 0.15);
+  max-width: 500px;
+  width: 100%;
+  max-height: 100%;
+  overflow-y: auto;
+}
+
+.wifi-config-editor .dialog-header {
+  padding: 20px;
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.wifi-config-editor .dialog-header h3 {
+  margin: 0;
+  color: #1f2937;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.wifi-config-editor .dialog-body {
+  padding: 20px;
+}
+
+.wifi-config-editor .changes-list {
+  background-color: #f9fafb;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  padding: 12px;
+  margin-bottom: 16px;
+}
+
+.wifi-config-editor .change-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  font-size: 14px;
+}
+
+.wifi-config-editor .change-item:not(:last-child) {
+  border-bottom: 1px solid #e5e7eb;
+}
+
+.wifi-config-editor .change-label {
+  color: #6b7280;
+  font-weight: 500;
+}
+
+.wifi-config-editor .change-value {
+  color: #1f2937;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.wifi-config-editor .dialog-warning {
+  background-color: #fef3c7;
+  border: 1px solid #fde68a;
+  border-radius: 6px;
+  padding: 12px;
+  font-size: 13px;
+  color: #92400e;
+  margin: 0;
+  line-height: 1.5;
+}
+
+.wifi-config-editor .dialog-actions {
+  padding: 20px;
+  border-top: 1px solid #e5e7eb;
+  display: flex;
+  gap: 12px;
 }
 
 /* Responsive Design */
@@ -178,7 +315,17 @@
     font-size: 20px;
   }
 
-  .wifi-config-editor .form-actions {
+  .wifi-config-editor .form-actions,
+  .wifi-config-editor .dialog-actions {
     flex-direction: column-reverse;
+  }
+
+  .wifi-config-editor .dialog-overlay {
+    padding: 12px;
+  }
+
+  .wifi-config-editor .change-item {
+    flex-direction: column;
+    gap: 4px;
   }
 }
