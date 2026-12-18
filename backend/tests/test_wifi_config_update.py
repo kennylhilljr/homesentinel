@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import routes.deco as deco_routes  # noqa: E402
+import services.deco_client as deco_client_module  # noqa: E402
 from routes.deco import router  # noqa: E402
 from services.deco_client import APIConnectionError, DecoClient  # noqa: E402
 from services.deco_service import (  # noqa: E402
@@ -48,8 +49,10 @@ def local_client(read_result=None):
 
     def fake_request(path, data):
         assert path == WLAN_PATH
+        client.lock_held.append(deco_client_module._local_api_lock.locked())
         return read_result if json.loads(data)["operation"] == "read" else {}
 
+    client.lock_held = []
     client._local_encrypted_request = Mock(side_effect=fake_request)
     return client
 
@@ -114,6 +117,9 @@ def test_update_writes_ssid_and_password_to_every_host_band():
     changed = client.update_wifi_settings(ssid="New Net", password="new-pass-123")
 
     assert changed == ["band2_4", "band5_1", "band6"]
+    # The read and the write ran under the shared local API lock.
+    assert client.lock_held == [True, True]
+    assert not deco_client_module._local_api_lock.locked()
     host = {"ssid": b64("New Net"), "password": b64("new-pass-123")}
     calls = write_calls(client)
     assert len(calls) == 1
@@ -173,6 +179,16 @@ def test_update_encodes_non_ascii_ssid_as_utf8_base64():
 
     params = json.loads(write_calls(client)[0].args[1])["params"]
     assert params["band2_4"]["host"]["ssid"] == b64("Café ☕")
+
+
+@pytest.mark.parametrize("read_result", [{}, {"is_eg": False, "iot": FIXTURE["iot"]}, {"band2_4": {"guest": {}}}])
+def test_update_without_any_host_band_raises_and_does_not_write(read_result):
+    client = local_client(read_result)
+
+    with pytest.raises(APIConnectionError, match="no main \\(host\\) band"):
+        client.update_wifi_settings(ssid="New Net")
+    assert write_calls(client) == []
+    assert not deco_client_module._local_api_lock.locked()
 
 
 def test_update_in_cloud_mode_raises_without_router_call():

@@ -1091,23 +1091,31 @@ class DecoClient:
         if password is not None:
             wanted["password"] = base64.b64encode(password.encode("utf-8")).decode("ascii")
 
-        current = self.get_wifi_settings()
-        params: Dict[str, Any] = {}
-        for band in self.WIFI_HOST_BANDS:
-            band_data = current.get(band) if isinstance(current, dict) else None
-            host = band_data.get("host") if isinstance(band_data, dict) else None
-            if not isinstance(host, dict):
-                continue
-            changes = {key: value for key, value in wanted.items() if host.get(key) != value}
-            if changes:
-                params[band] = {"host": changes}
+        # Hold the local API lock for the read and the write so no other local
+        # session (topology, client list) can invalidate this one in between.
+        with _local_api_lock:
+            current = self.get_wifi_settings()
+            params: Dict[str, Any] = {}
+            host_bands = 0
+            for band in self.WIFI_HOST_BANDS:
+                band_data = current.get(band) if isinstance(current, dict) else None
+                host = band_data.get("host") if isinstance(band_data, dict) else None
+                if not isinstance(host, dict):
+                    continue
+                host_bands += 1
+                changes = {key: value for key, value in wanted.items() if host.get(key) != value}
+                if changes:
+                    params[band] = {"host": changes}
 
-        if params:
-            self._local_encrypted_request(
-                "admin/wireless?form=wlan",
-                json.dumps({"operation": "write", "params": params})
-            )
-            logger.info(f"Wrote WiFi settings ({', '.join(sorted(wanted))}) to bands: {', '.join(params)}")
+            if not host_bands:
+                raise APIConnectionError("Router WiFi settings have no main (host) band to update")
+
+            if params:
+                self._local_encrypted_request(
+                    "admin/wireless?form=wlan",
+                    json.dumps({"operation": "write", "params": params})
+                )
+                logger.info(f"Wrote WiFi settings ({', '.join(sorted(wanted))}) to bands: {', '.join(params)}")
         return list(params)
 
     def get_network_performance(self) -> Dict[str, Any]:
