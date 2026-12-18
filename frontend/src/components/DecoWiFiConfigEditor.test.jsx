@@ -353,21 +353,25 @@ describe('DecoWiFiConfigEditor Component', () => {
     }
   });
 
-  test('test_refetches_when_update_has_no_updated_config', async () => {
+  test('test_keeps_success_without_refetch_when_update_has_no_updated_config', async () => {
     putResponse = () => {
-      getConfig = { ...mockWiFiConfig, ssid: 'FromRefetch' };
-      return jsonResponse(200, { success: true, changed_bands: ['band2_4'] });
+      // The router is reconnecting, so a re-read would fail.
+      fetch.mockImplementation(async () => jsonResponse(500, { detail: 'reconnecting' }));
+      return jsonResponse(200, { success: true, changed_bands: ['band2_4'], updated_config: null });
     };
     const { container } = await renderLoaded();
+    const callsBeforeSave = fetch.mock.calls.length;
 
-    setSsid('FromRefetch');
+    setSsid('SavedName');
     clickSave();
     confirmDialog();
 
     await waitFor(() =>
-      expect(container.querySelector('.ssid-value')).toHaveTextContent('FromRefetch')
+      expect(container.querySelector('.ssid-value')).toHaveTextContent('SavedName')
     );
     expect(screen.getByText(/WiFi settings updated on 2\.4 GHz/)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(fetch.mock.calls.length).toBe(callsBeforeSave + 1);
   });
 
   test('test_refresh_reloads_config', async () => {

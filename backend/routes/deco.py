@@ -561,7 +561,9 @@ async def update_wifi_config(request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail="Deco service not initialized")
 
     try:
-        result = deco_service.update_wifi_config(ssid=body.get("ssid"), password=body.get("password"))
+        result = await asyncio.to_thread(
+            deco_service.update_wifi_config, ssid=body.get("ssid"), password=body.get("password")
+        )
     except WiFiConfigValidationError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except WiFiUpdateNotSupportedError:
@@ -575,7 +577,7 @@ async def update_wifi_config(request: Request) -> Dict[str, Any]:
 
     # Devices (and possibly this host) reconnect after a change, so the re-read may fail.
     try:
-        updated_config = _wifi_config_response(deco_service.get_wifi_config())
+        updated_config = _wifi_config_response(await asyncio.to_thread(deco_service.get_wifi_config))
     except Exception as e:
         logger.warning(f"Re-reading WiFi config after update failed: {e}")
         updated_config = None

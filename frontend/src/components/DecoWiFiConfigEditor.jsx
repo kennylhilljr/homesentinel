@@ -202,7 +202,10 @@ function DecoWiFiConfigEditor() {
       if (data && data.updated_config) {
         applyConfig(data.updated_config);
       } else {
-        await fetchCurrentConfig();
+        // The backend couldn't re-read the config (the router is usually still
+        // reconnecting). Keep the success state and show the saved SSID; the
+        // user can press Refresh later.
+        applyConfig({ ...config, ...(typeof body.ssid === 'string' ? { ssid: body.ssid } : {}) });
       }
     } catch (err) {
       // Never log the request body: it can contain the new password.
