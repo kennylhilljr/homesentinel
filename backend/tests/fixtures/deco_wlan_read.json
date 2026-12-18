@@ -1,0 +1,82 @@
+{
+  "is_eg": false,
+  "band6": {
+    "guest": {
+      "enable": false,
+      "ssid": "UkVEQUNURUQtU1NJRC1iYW5kNi5ndWVzdA==",
+      "password": "REDACTED"
+    },
+    "backhaul": {
+      "channel": 69
+    },
+    "host": {
+      "password": "REDACTED",
+      "ssid": "UkVEQUNURUQtU1NJRC1iYW5kNi5ob3N0",
+      "channel": 69,
+      "enable": true,
+      "mode": "11ac",
+      "channel_width": "HT160",
+      "enable_hide_ssid": false
+    }
+  },
+  "band2_4": {
+    "backhaul": {
+      "channel": 3
+    },
+    "guest": {
+      "enable": false,
+      "ssid": "UkVEQUNURUQtU1NJRC1iYW5kMl80Lmd1ZXN0",
+      "password": "REDACTED"
+    },
+    "host": {
+      "password": "REDACTED",
+      "ssid": "UkVEQUNURUQtU1NJRC1iYW5kMl80Lmhvc3Q=",
+      "channel": 3,
+      "enable": true,
+      "mode": "11ng",
+      "channel_width": "HT40",
+      "enable_hide_ssid": false
+    }
+  },
+  "band5_1": {
+    "backhaul": {
+      "channel": 36
+    },
+    "guest": {
+      "enable": false,
+      "ssid": "UkVEQUNURUQtU1NJRC1iYW5kNV8xLmd1ZXN0",
+      "password": "REDACTED"
+    },
+    "host": {
+      "password": "REDACTED",
+      "ssid": "UkVEQUNURUQtU1NJRC1iYW5kNV8xLmhvc3Q=",
+      "channel": 36,
+      "enable": true,
+      "mode": "11ac",
+      "channel_width": "HT80",
+      "enable_hide_ssid": false
+    }
+  },
+  "iot": {
+    "host": {
+      "password": "REDACTED",
+      "encryption_mode": "wpa2+wpa",
+      "ssid": "UkVEQUNURUQtU1NJRC1pb3QuaG9zdA==",
+      "enable": false,
+      "enable_5g": false,
+      "enable_2g": true
+    }
+  },
+  "mlo": {
+    "host": {
+      "password": "REDACTED",
+      "ssid": "UkVEQUNURUQtU1NJRC1tbG8uaG9zdA==",
+      "enable": true,
+      "band": [
+        "band5",
+        "band6"
+      ],
+      "enable_hide_ssid": false
+    }
+  }
+}
