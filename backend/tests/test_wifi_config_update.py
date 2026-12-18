@@ -12,6 +12,7 @@ import copy
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -42,19 +43,57 @@ def b64(text):
     return base64.b64encode(text.encode("utf-8")).decode("ascii")
 
 
+class RecordingLock:
+    """Stands in for _local_api_lock and logs every acquire and release into events."""
+
+    def __init__(self, events):
+        self._lock = threading.Lock()
+        self._events = events
+
+    def __enter__(self):
+        self._lock.acquire()
+        self._events.append("acquire")
+        return self
+
+    def __exit__(self, *exc):
+        self._events.append("release")
+        self._lock.release()
+        return False
+
+    def locked(self):
+        return self._lock.locked()
+
+
 def local_client(read_result=None):
-    """A local-mode DecoClient whose router I/O is a mock returning read_result for reads."""
+    """A local-mode DecoClient whose router I/O is a mock returning read_result for reads.
+
+    client.events logs router requests ("read"/"write") and, when record_lock
+    is used, lock acquire/release in order.
+    """
     client = DecoClient(use_cloud=False)
     read_result = copy.deepcopy(FIXTURE if read_result is None else read_result)
 
     def fake_request(path, data):
         assert path == WLAN_PATH
-        client.lock_held.append(deco_client_module._local_api_lock.locked())
-        return read_result if json.loads(data)["operation"] == "read" else {}
+        operation = json.loads(data)["operation"]
+        client.events.append(operation)
+        return read_result if operation == "read" else {}
 
-    client.lock_held = []
+    client.events = []
     client._local_encrypted_request = Mock(side_effect=fake_request)
     return client
+
+
+@pytest.fixture
+def record_lock(monkeypatch):
+    """Swap in a RecordingLock; returns a function that binds it to a client's events."""
+
+    def bind(client):
+        lock = RecordingLock(client.events)
+        monkeypatch.setattr(deco_client_module, "_local_api_lock", lock)
+        return lock
+
+    return bind
 
 
 def write_calls(client):
@@ -111,15 +150,17 @@ def test_enrich_keeps_flat_shape_fallback():
 # --- DecoClient.update_wifi_settings -----------------------------------------------
 
 
-def test_update_writes_ssid_and_password_to_every_host_band():
+def test_update_writes_ssid_and_password_to_every_host_band(record_lock):
     client = local_client()
+    lock = record_lock(client)
 
     changed = client.update_wifi_settings(ssid="New Net", password="new-pass-123")
 
     assert changed == ["band2_4", "band5_1", "band6"]
-    # The read and the write ran under the shared local API lock.
-    assert client.lock_held == [True, True]
-    assert not deco_client_module._local_api_lock.locked()
+    # One hold of the shared local API lock covers both the read and the write:
+    # no release (and so no other local session) can come between them.
+    assert client.events == ["acquire", "read", "write", "release"]
+    assert not lock.locked()
     host = {"ssid": b64("New Net"), "password": b64("new-pass-123")}
     calls = write_calls(client)
     assert len(calls) == 1

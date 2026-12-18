@@ -366,7 +366,7 @@ describe('DecoWiFiQoSView Component', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  test('test_wifi_section_is_read_only_with_unsupported_message', async () => {
+  test('test_wifi_section_is_read_only_and_points_to_topology_editor', async () => {
     fetch
       .mockResolvedValueOnce({
         ok: true,
@@ -379,9 +379,10 @@ describe('DecoWiFiQoSView Component', () => {
 
     render(<DecoWiFiQoSView />);
 
-    expect(
-      await screen.findByText("WiFi changes aren't supported yet; change them in the Deco app")
-    ).toBeInTheDocument();
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'This view is read-only. Change the WiFi name or password under WiFi Configuration on the Topology page.'
+    );
+    expect(screen.queryByText(/aren't supported/i)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /save|update|apply/i })).not.toBeInTheDocument();
     expect(fetch.mock.calls.every(([, opts]) => !opts || opts.method === 'GET')).toBe(true);
   });

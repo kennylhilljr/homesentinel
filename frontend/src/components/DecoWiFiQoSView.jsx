@@ -1,7 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { buildUrl } from '../utils/apiConfig';
-import { WIFI_CHANGES_UNSUPPORTED_MESSAGE } from './DecoWiFiConfigEditor';
 import './DecoWiFiQoSView.css';
+
+/**
+ * This view is read-only; the WiFi name and password are edited by
+ * DecoWiFiConfigEditor on the Topology page.
+ */
+export const WIFI_READONLY_MESSAGE =
+  'This view is read-only. Change the WiFi name or password under WiFi Configuration on the Topology page.';
 
 /**
  * DecoWiFiQoSView Component
@@ -123,7 +129,7 @@ function DecoWiFiQoSView({ refreshInterval = 10000 }) {
         </div>
 
         <p className="wifi-readonly-notice" role="status">
-          {WIFI_CHANGES_UNSUPPORTED_MESSAGE}
+          {WIFI_READONLY_MESSAGE}
         </p>
 
         {wifiConfig && (

@@ -7,7 +7,12 @@ import logging
 import base64
 from typing import List, Dict, Any, Optional
 from datetime import datetime
-from services.deco_client import DecoClient, InvalidCredentialsError, APIConnectionError
+from services.deco_client import (
+    WIFI_HOST_BAND_LABELS,
+    APIConnectionError,
+    DecoClient,
+    InvalidCredentialsError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -16,9 +21,6 @@ WIFI_UPDATE_UNSUPPORTED_MESSAGE = (
     "WiFi changes need the local Deco API (DECO_MODE=local); change them in the Deco app"
 )
 BAND_STEERING_UNSUPPORTED_MESSAGE = "Changing band steering isn't supported"
-
-# Main WiFi bands in admin/wireless?form=wlan and their display labels.
-WIFI_HOST_BAND_LABELS = (("band2_4", "2.4 GHz"), ("band5_1", "5 GHz"), ("band6", "6 GHz"))
 
 
 class WiFiConfigValidationError(ValueError):
@@ -685,7 +687,7 @@ class DecoService:
         # Local API shape: band2_4/band5_1/band6 -> host with base64 ssid
         # (tests/fixtures/deco_wlan_read.json).
         hosts = {}
-        for band, _label in WIFI_HOST_BAND_LABELS:
+        for band in WIFI_HOST_BAND_LABELS:
             band_data = raw_config.get(band)
             host = band_data.get("host") if isinstance(band_data, dict) else None
             if isinstance(host, dict):
@@ -738,7 +740,7 @@ class DecoService:
             (DecoClient._decode_alias(h["ssid"]) for h in hosts.values() if h.get("ssid")),
             "Unknown",
         )
-        bands = [label for band, label in WIFI_HOST_BAND_LABELS if hosts.get(band, {}).get("enable")]
+        bands = [label for band, label in WIFI_HOST_BAND_LABELS.items() if hosts.get(band, {}).get("enable")]
 
         def channel(band: str) -> Optional[str]:
             if band not in hosts:

@@ -28,6 +28,12 @@ from urllib3.util.retry import Retry
 # invalidate each other's stok. Serialize all local API calls.
 _local_api_lock = threading.Lock()
 
+# Main WiFi bands in admin/wireless?form=wlan and their display labels; see
+# tests/fixtures/deco_wlan_read.json. DecoService reads these bands and
+# DecoClient.update_wifi_settings writes them.
+WIFI_HOST_BAND_LABELS = {"band2_4": "2.4 GHz", "band5_1": "5 GHz", "band6": "6 GHz"}
+WIFI_HOST_BANDS = tuple(WIFI_HOST_BAND_LABELS)
+
 # 2026-03-11: Cache for local topology data — avoids re-authenticating every request.
 _topology_cache = None
 _topology_cache_time = None
@@ -1066,9 +1072,6 @@ class DecoClient:
                 json.dumps({"operation": "read"})
             )
 
-    # Main WiFi bands in admin/wireless?form=wlan; see tests/fixtures/deco_wlan_read.json.
-    WIFI_HOST_BANDS = ("band2_4", "band5_1", "band6")
-
     def update_wifi_settings(self, ssid: Optional[str] = None, password: Optional[str] = None) -> List[str]:
         """Write a new SSID and/or password to every main (host) WiFi band.
 
@@ -1097,7 +1100,7 @@ class DecoClient:
             current = self.get_wifi_settings()
             params: Dict[str, Any] = {}
             host_bands = 0
-            for band in self.WIFI_HOST_BANDS:
+            for band in WIFI_HOST_BANDS:
                 band_data = current.get(band) if isinstance(current, dict) else None
                 host = band_data.get("host") if isinstance(band_data, dict) else None
                 if not isinstance(host, dict):
