@@ -13,7 +13,7 @@ fi
 echo "Installing backend dependencies..."
 PYTHON_BIN="${PYTHON_BIN:-}"
 if [ -z "$PYTHON_BIN" ]; then
-    for candidate in python3.12 python3.11 python3.10 python3.9 python3; do
+    for candidate in python3.12 python3.11 python3; do
         if command -v "$candidate" >/dev/null 2>&1; then
             PYTHON_BIN="$candidate"
             break
@@ -26,11 +26,16 @@ if [ -z "$PYTHON_BIN" ]; then
     exit 1
 fi
 
+if ! "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)'; then
+    echo "Python 3.11 or newer is required ($PYTHON_BIN is older)."
+    exit 1
+fi
+
 if [ -x backend/.venv/bin/python ]; then
     if ! backend/.venv/bin/python - <<'PY'
 import sys
 major, minor = sys.version_info[:2]
-raise SystemExit(0 if major == 3 and 9 <= minor <= 12 else 1)
+raise SystemExit(0 if major == 3 and 11 <= minor <= 12 else 1)
 PY
     then
         mv backend/.venv "backend/.venv.$(date +%s).bak"
