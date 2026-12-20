@@ -9,7 +9,7 @@ APScheduler==3.11.3
 cryptography==51.0.1
 fastapi==0.162.5
 httpx==0.29.0
-matplotlib==3.10.8
+matplotlib==3.11.2
 networkx==3.6.1
 paramiko==5.1.0
 pycryptodome==3.23.0
