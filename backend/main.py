@@ -10,6 +10,8 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 import uvicorn
 import os
+import signal
+import sys
 import logging
 from datetime import datetime, timezone
 from typing import Optional
@@ -1032,6 +1034,9 @@ def run_server(cert_dir=None):
         logger.warning(
             "HOMESENTINEL_ALLOW_INSECURE_BIND is set: non-loopback bind may lack API key auth or TLS"
         )
+    # uvicorn >= 0.29 re-raises SIGTERM after its graceful shutdown. Exit 0 then, or launchd
+    # (KeepAlive SuccessfulExit=false) restarts a backend that was asked to stop.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     uvicorn.run(
         app,
         host=config.host,
