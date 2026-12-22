@@ -2,7 +2,11 @@
 
 import logging
 import os
+import signal
+import socket
+import subprocess
 import sys
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -24,7 +28,9 @@ def calls(monkeypatch):
     monkeypatch.setattr(auth_middleware, "HOMESENTINEL_API_KEY", "")
     recorded = []
     monkeypatch.setattr(main.uvicorn, "run", lambda *args, **kwargs: recorded.append((args, kwargs)))
-    return recorded
+    sigterm_handler = signal.getsignal(signal.SIGTERM)
+    yield recorded
+    signal.signal(signal.SIGTERM, sigterm_handler)
 
 
 def _enforced_key(monkeypatch, key):
@@ -112,3 +118,43 @@ def test_insecure_override_starts_and_warns(tmp_path, calls, caplog, monkeypatch
     assert calls[0][1]["host"] == "0.0.0.0"
     assert calls[0][1]["ssl_certfile"] is None
     assert "HOMESENTINEL_ALLOW_INSECURE_BIND" in caplog.text
+
+
+STUB_SERVER = """
+import sys
+import main
+
+async def app(scope, receive, send):
+    if scope["type"] == "http":
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+main.app = app  # no scanners or database, only the real run_server()
+main.run_server(cert_dir=sys.argv[1])
+"""
+
+
+def test_sigterm_exits_zero_so_launchd_does_not_restart(tmp_path):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    env = {k: v for k, v in os.environ.items() if k not in POLICY_VARS}
+    env["BACKEND_PORT"] = str(port)
+    backend_dir = os.path.dirname(os.path.abspath(main.__file__))
+    proc = subprocess.Popen([sys.executable, "-c", STUB_SERVER, str(tmp_path)], cwd=backend_dir, env=env)
+    try:
+        deadline = time.monotonic() + 60
+        while True:
+            assert proc.poll() is None, "server exited before it was listening"
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                break
+            except OSError:
+                assert time.monotonic() < deadline, "server never started listening"
+                time.sleep(0.1)
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=30) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
