@@ -46,7 +46,11 @@ jobs:
       - name: Audit dependencies (pip-audit)
         run: |
           python -m pip install pip-audit==2.10.1
-          pip-audit -r requirements.txt --progress-spinner off
+          # GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940, moderate): Pillow ImageMath INT32_MIN / -1 crash.
+          # No fixed Pillow release yet (13.0.0 is latest; fix is upstream PR #10641). Pillow is only
+          # pulled in by matplotlib to render a PNG; the backend never calls ImageMath or opens
+          # untrusted TIFFs. Remove this ignore once a Pillow release with the fix is pinned.
+          pip-audit -r requirements.txt --progress-spinner off --ignore-vuln GHSA-rr9w-vmjp-9cg9
 
   frontend:
     name: Frontend
