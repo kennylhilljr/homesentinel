@@ -1044,6 +1044,10 @@ def run_server(cert_dir=None):
         ssl_certfile=config.ssl_certfile,
         ssl_keyfile=config.ssl_keyfile,
         log_level="info",
+        # /api/sse/events never ends by itself. Without a limit uvicorn waits forever on an
+        # open dashboard and the shutdown hook never runs. 5 seconds stays below launchd's
+        # exit timeout.
+        timeout_graceful_shutdown=5,
     )
 
 

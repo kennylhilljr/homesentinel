@@ -1,5 +1,6 @@
 """Tests for main.run_server(): the startup policy is applied before uvicorn starts."""
 
+import http.client
 import logging
 import os
 import signal
@@ -134,27 +135,88 @@ main.run_server(cert_dir=sys.argv[1])
 """
 
 
-def test_sigterm_exits_zero_so_launchd_does_not_restart(tmp_path):
+def _start_server(source, *args):
+    """Start `python -c source *args` from the backend dir on a free port; return (proc, port)."""
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     env = {k: v for k, v in os.environ.items() if k not in POLICY_VARS}
     env["BACKEND_PORT"] = str(port)
     backend_dir = os.path.dirname(os.path.abspath(main.__file__))
-    proc = subprocess.Popen([sys.executable, "-c", STUB_SERVER, str(tmp_path)], cwd=backend_dir, env=env)
+    proc = subprocess.Popen([sys.executable, "-c", source, *args], cwd=backend_dir, env=env)
+    return proc, port
+
+
+def _wait_until_listening(proc, port):
+    deadline = time.monotonic() + 60
+    while True:
+        assert proc.poll() is None, "server exited before it was listening"
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=1).close()
+            return
+        except OSError:
+            assert time.monotonic() < deadline, "server never started listening"
+            time.sleep(0.1)
+
+
+def test_sigterm_exits_zero_so_launchd_does_not_restart(tmp_path):
+    proc, port = _start_server(STUB_SERVER, str(tmp_path))
     try:
-        deadline = time.monotonic() + 60
-        while True:
-            assert proc.poll() is None, "server exited before it was listening"
-            try:
-                socket.create_connection(("127.0.0.1", port), timeout=1).close()
-                break
-            except OSError:
-                assert time.monotonic() < deadline, "server never started listening"
-                time.sleep(0.1)
+        _wait_until_listening(proc, port)
         proc.send_signal(signal.SIGTERM)
         assert proc.wait(timeout=30) == 0
     finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+SSE_SERVER = """
+import sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI
+
+import main
+from middleware.auth import APIKeyAuthMiddleware
+from routes import sse
+
+
+@asynccontextmanager
+async def lifespan(app):
+    yield
+    Path(sys.argv[2]).write_text("ran")
+
+
+app = FastAPI(lifespan=lifespan)
+app.add_middleware(APIKeyAuthMiddleware)
+app.include_router(sse.router)
+main.app = app  # no scanners or database, only the real run_server() and the real SSE route
+main.run_server(cert_dir=sys.argv[1])
+"""
+
+
+def test_sigterm_with_open_sse_stream_runs_shutdown_hook_and_exits_zero(tmp_path):
+    """An open dashboard must not keep the backend from stopping (issue #89)."""
+    marker = tmp_path / "shutdown-ran"
+    proc, port = _start_server(SSE_SERVER, str(tmp_path), str(marker))
+    conn = None
+    try:
+        _wait_until_listening(proc, port)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("GET", "/api/sse/events")
+        response = conn.getresponse()
+        assert response.status == 200
+        assert response.readline() == b"event: connected\n"  # the stream is open
+        assert not marker.exists()
+        proc.send_signal(signal.SIGTERM)
+        # Keep the stream open until the process has exited: closing it first would hide the bug.
+        assert proc.wait(timeout=15) == 0
+        assert marker.read_text() == "ran"
+    finally:
+        if conn is not None:
+            conn.close()
         if proc.poll() is None:
             proc.kill()
             proc.wait()
