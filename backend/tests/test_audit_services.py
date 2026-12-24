@@ -4,6 +4,7 @@ import asyncio
 import subprocess
 import sys
 import types
+import uuid
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
@@ -173,6 +174,61 @@ def test_a_failed_status_change_saves_no_event_or_alert(scanner, events, monkeyp
     assert _offline_records(events, scanner) == (1, 1)
 
 
+def _records(events, scanner, mac, event_type):
+    device_id = scanner.get_device_by_mac(mac)["device_id"]
+    return (
+        [e["event_type"] for e in events.get_events(device_id=device_id)].count(
+            event_type
+        ),
+        [a["alert_type"] for a in events.get_alerts(device_id=device_id)].count(
+            event_type
+        ),
+    )
+
+
+def test_a_failed_new_device_alert_is_tried_again(scanner, events, monkeypatch):
+    scanner.arp_scanner.scan_subnet.return_value = [
+        DeviceInfo(ARP_MAC, "192.168.1.10"),
+        DeviceInfo(DECO_MAC, "192.168.1.20"),
+    ]
+    create_alert = events.create_alert
+
+    def fail_for_the_first(**kwargs):
+        if kwargs["device_id"] == first_id:
+            raise OSError("full")
+        return create_alert(**kwargs)
+
+    first_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, ARP_MAC))
+    with monkeypatch.context() as broken:
+        broken.setattr(events, "create_alert", fail_for_the_first)
+        result = scanner.scan_and_update(SUBNET)
+    assert "error" not in result
+    assert scanner.get_device_by_mac(ARP_MAC) is None
+    assert events.get_events(device_id=first_id) == []
+    assert _records(events, scanner, DECO_MAC, "new_device") == (1, 1)
+
+    scanner.scan_and_update(SUBNET)
+    scanner.scan_and_update(SUBNET)
+    assert _records(events, scanner, ARP_MAC, "new_device") == (1, 1)
+
+
+def test_a_failed_connected_event_is_tried_again(scanner, events, monkeypatch):
+    present = scanner.arp_scanner.scan_subnet.return_value
+    _lose_the_first_device(scanner)
+    scanner.scan_and_update(SUBNET)
+    scanner.arp_scanner.scan_subnet.return_value = present
+
+    with monkeypatch.context() as broken:
+        broken.setattr(events, "record_event", mock.Mock(side_effect=OSError("full")))
+        assert "error" not in scanner.scan_and_update(SUBNET)
+    assert scanner.get_device_by_mac(ARP_MAC)["status"] == "offline"
+
+    scanner.scan_and_update(SUBNET)
+    scanner.scan_and_update(SUBNET)
+    assert scanner.get_device_by_mac(ARP_MAC)["status"] == "online"
+    assert _records(events, scanner, ARP_MAC, "connected")[0] == 1
+
+
 def test_a_scan_keeps_the_name_the_user_gave(scanner):
     scanner.arp_scanner.scan_subnet.return_value = [
         DeviceInfo(ARP_MAC, "192.168.1.10", hostname="printer.lan")
@@ -294,11 +350,19 @@ def test_a_late_nightly_cleanup_still_runs(db):
     assert cleanup.coalesce is True
 
 
-def test_a_failed_lsof_is_not_recorded_as_services_going_down(db):
-    runner = mock.Mock(side_effect=subprocess.TimeoutExpired("lsof", 3))
+@pytest.mark.parametrize(
+    "runner, reason",
+    [
+        (mock.Mock(side_effect=subprocess.TimeoutExpired("lsof", 3)), "TimeoutExpired"),
+        (mock.Mock(return_value=subprocess.CompletedProcess([], 2, "", "no")), "2"),
+    ],
+)
+def test_a_failed_lsof_is_reported_and_not_recorded(db, caplog, runner, reason):
     monitor = LocalServiceMonitor(db, runner=runner)
-    monitor.snapshot()
+    result = monitor.snapshot()
     assert monitor.get_events() == []
+    assert reason in result["listeners_error"]
+    assert reason in caplog.text
 
 
 def test_a_failed_scan_is_reported_by_the_poller():
@@ -363,6 +427,43 @@ def test_cloud_errors_do_not_carry_the_session_token(monkeypatch):
         client._cloud_request("getDeviceList")
     assert "SECRET-TOKEN" not in str(error.value)
     assert error.value.__suppress_context__
+
+
+def _local_client_with_token():
+    client = deco.DecoClient(use_cloud=False, local_endpoint="http://192.0.2.5")
+    client._local_logged = True
+    client._stok = "SECRET-TOKEN"
+    client._encryption = mock.MagicMock()
+    client._encryption.aes_encrypt.return_value = "data"
+    client._encryption.get_signature.return_value = "sign"
+    client.username, client.password = "admin", "test-password"
+    return client
+
+
+def test_local_errors_do_not_carry_the_session_token(monkeypatch, caplog):
+    client = _local_client_with_token()
+
+    def fail(url, **kwargs):
+        raise requests.exceptions.ConnectionError(f"cannot reach {url}")
+
+    monkeypatch.setattr(client._http_session, "post", fail)
+    with pytest.raises(deco.APIConnectionError) as error:
+        client._local_encrypted_request("admin/client", "{}")
+    assert "SECRET-TOKEN" not in str(error.value) + caplog.text
+    assert error.value.__suppress_context__
+
+
+def test_a_rejected_local_session_does_not_log_the_token(monkeypatch, caplog):
+    client = _local_client_with_token()
+    monkeypatch.setattr(
+        client._http_session,
+        "post",
+        lambda url, **kwargs: mock.Mock(status_code=403, text=f"Forbidden: {url}"),
+    )
+    with pytest.raises(deco.APIConnectionError) as error:
+        client._local_encrypted_request("admin/client", "{}", _retry=True)
+    assert "403" in caplog.text
+    assert "SECRET-TOKEN" not in str(error.value) + caplog.text
 
 
 def test_stale_per_node_clients_expire(monkeypatch):

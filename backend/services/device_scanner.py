@@ -24,7 +24,7 @@ SOURCE_FAILURE_GRACE_SCANS = 10
 
 
 class _EventNotSaved(Exception):
-    """Undoes a status change whose event or alert could not be written."""
+    """Undoes a device change whose event or alert could not be written."""
 
 
 @dataclass
@@ -727,26 +727,32 @@ class NetworkDeviceService:
 
         Every source goes through here, because saving the device sets it online
         and a later pass can no longer tell that it was offline.
-        Returns (device, is_new).
+        Returns (device, is_new), or (None, False) if it could not be saved.
         """
         previous = self.get_device_by_mac(mac)
-        device = self.create_or_update_device(mac, ip)
-        if previous is None:
-            vendor = self.oui_service.lookup_vendor(mac)
-            if vendor and vendor != "Unknown Vendor":
-                self.device_repo.update_device_metadata(device['device_id'], vendor_name=vendor)
-            description = f"New device discovered ({source}): {mac}"
-            if ip:
-                description += f" ({ip})"
-            if hostname:
-                description += f" [{hostname}]"
-            self._record_device_event(device['device_id'], 'new_device', description)
-        elif previous.get('status') == 'offline':
-            self._record_device_event(
-                device['device_id'],
-                'connected',
-                f"Device came online (was {previous.get('friendly_name') or mac})"
-            )
+        # The device is saved together with its event and alert. If either
+        # write fails nothing is kept, so the next scan sees the change again.
+        try:
+            with self.db.transaction():
+                device = self.create_or_update_device(mac, ip)
+                event_type = None
+                if previous is None:
+                    vendor = self.oui_service.lookup_vendor(mac)
+                    if vendor and vendor != "Unknown Vendor":
+                        self.device_repo.update_device_metadata(device['device_id'], vendor_name=vendor)
+                    event_type = 'new_device'
+                    description = f"New device discovered ({source}): {mac}"
+                    if ip:
+                        description += f" ({ip})"
+                    if hostname:
+                        description += f" [{hostname}]"
+                elif previous.get('status') == 'offline':
+                    event_type = 'connected'
+                    description = f"Device came online (was {previous.get('friendly_name') or mac})"
+                if event_type and not self._record_device_event(device['device_id'], event_type, description):
+                    raise _EventNotSaved
+        except _EventNotSaved:
+            return None, False
         return device, previous is None
 
     def _set_scanned_name(self, device: dict, hostname: Optional[str], name: Optional[str]) -> None:
@@ -918,8 +924,9 @@ class NetworkDeviceService:
                 source = merged_device_info['source']
 
                 device, is_new = self._see_device(mac_address, ip_address, source, hostname)
-                self._set_scanned_name(device, hostname, hostname)
-                scan_results['devices_added' if is_new else 'devices_updated'] += 1
+                if device:
+                    self._set_scanned_name(device, hostname, hostname)
+                    scan_results['devices_added' if is_new else 'devices_updated'] += 1
                 seen.setdefault(mac_address, set()).add(
                     'chester' if source == 'chester' else 'local'
                 )
@@ -967,7 +974,8 @@ class NetworkDeviceService:
                             device, is_new = self._see_device(
                                 normalized_mac, client_ip or existing.get('current_ip'), 'deco'
                             )
-                            self._set_scanned_name(device, None, deco_name)
+                            if device:
+                                self._set_scanned_name(device, None, deco_name)
                             if is_new:
                                 scan_results['devices_added'] += 1
                             scan_results['deco_online'] += 1
@@ -1107,13 +1115,17 @@ class NetworkDeviceService:
             for device in all_offline:
                 if device['mac_address'] in online_macs:
                     # Device was offline but is now online
-                    self.mark_online(device['device_id'])
-                    # Record connected event
-                    self._record_device_event(
-                        device['device_id'],
-                        'connected',
-                        f"Device came online (was {device.get('friendly_name') or device.get('mac_address')})"
-                    )
+                    try:
+                        with self.db.transaction():
+                            self.mark_online(device['device_id'])
+                            if not self._record_device_event(
+                                device['device_id'],
+                                'connected',
+                                f"Device came online (was {device.get('friendly_name') or device.get('mac_address')})"
+                            ):
+                                raise _EventNotSaved
+                    except _EventNotSaved:
+                        continue
 
             # Update last scan timestamp
             self.config_repo.update_last_scan(datetime.utcnow())

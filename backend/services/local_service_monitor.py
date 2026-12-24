@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import ssl
@@ -11,6 +12,8 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Optional
 
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_CONFIGS = (
     {"id": "homesentinel-frontend", "name": "HomeSentinel Frontend", "port": 2026,
@@ -41,17 +44,19 @@ class LocalServiceMonitor:
         except Exception as exc:
             return False, round((time.monotonic() - started) * 1000, 1), type(exc).__name__
 
-    def _listeners(self) -> Optional[list[dict[str, Any]]]:
-        """Listening sockets, or None when lsof could not say."""
+    def _listeners(self) -> tuple[list[dict[str, Any]], Optional[str]]:
+        """Listening sockets, and why they are unknown if lsof could not say."""
         try:
             result = self.runner(
                 ["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"], capture_output=True,
                 text=True, timeout=3, check=False,
             )
-        except (subprocess.SubprocessError, OSError):
-            return None
+        except (subprocess.SubprocessError, OSError) as exc:
+            logger.warning("lsof failed: %s", type(exc).__name__)
+            return [], f"lsof failed: {type(exc).__name__}"
         if result.returncode not in (0, 1):
-            return None
+            logger.warning("lsof exited %s: %s", result.returncode, (result.stderr or "")[:200])
+            return [], f"lsof exited {result.returncode}"
         listeners = []
         for line in result.stdout.splitlines()[1:]:
             fields = line.split(None, 8)
@@ -66,11 +71,10 @@ class LocalServiceMonitor:
                 continue
             listeners.append({"pid": pid, "process": fields[0][:256], "protocol": "tcp",
                               "bind_address": match.group(1), "port": port, "project_path": None})
-        return listeners
+        return listeners, None
 
     def snapshot(self) -> dict[str, Any]:
-        found = self._listeners()
-        listeners = found or []
+        listeners, listeners_error = self._listeners()
         by_port: dict[int, list[dict[str, Any]]] = {}
         for listener in listeners:
             by_port.setdefault(listener["port"], []).append(listener)
@@ -107,7 +111,7 @@ class LocalServiceMonitor:
                                  "connections": 0, "expected": False,
                                  "controllable": False, **listener})
         services.sort(key=lambda item: item["port"])
-        if found is not None:  # a failed lsof is not evidence that anything stopped
+        if listeners_error is None:  # a failed lsof is not evidence that anything stopped
             self._record(services)
         self._enrich_history(services)
         statuses = ("healthy", "degraded", "down", "listening")
@@ -116,6 +120,7 @@ class LocalServiceMonitor:
                    "unexpected": sum(not s["expected"] for s in services),
                    "conflicts": sum(len(items) > 1 for items in by_port.values())}
         return {"services": services, "summary": summary,
+                "listeners_error": listeners_error,
                 "updated_at": datetime.now(timezone.utc).isoformat()}
 
     def _record(self, services: list[dict[str, Any]]) -> None:

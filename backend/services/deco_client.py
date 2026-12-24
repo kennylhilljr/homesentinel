@@ -458,7 +458,6 @@ class DecoClient:
             raise APIConnectionError(f"Local request failed: {type(e).__name__}") from None
 
         if response.status_code == 403:
-            logger.warning(f"Local API 403 response body: {response.text[:200]}")
             logger.warning(f"Local API 403 request path: {path}")
             if _retry:
                 raise APIConnectionError("Local API session rejected after re-authentication (403)")
