@@ -5,6 +5,7 @@ Wraps the HiBoost cloud client with caching and data enrichment.
 Translates raw hex OID values into human-readable RF parameters.
 """
 
+import threading
 import logging
 import time
 from typing import Any, Dict, List, Optional
@@ -26,6 +27,7 @@ from services.hiboost_client import (
     OID_RF_STATUS,
     OID_RF_SWITCH,
 )
+from services.synchronized import synchronized
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +64,7 @@ class HiBoostService:
         self.client = client
         self._cache: Dict[str, Any] = {}
         self._cache_ts: Dict[str, float] = {}
+        self._lock = threading.RLock()
 
     def _is_cached(self, key: str) -> bool:
         return key in self._cache and (time.time() - self._cache_ts.get(key, 0)) < CACHE_TTL
@@ -70,11 +73,13 @@ class HiBoostService:
         self._cache[key] = value
         self._cache_ts[key] = time.time()
 
+    @synchronized("_lock")
     def clear_cache(self):
         """Clear all cached data."""
         self._cache.clear()
         self._cache_ts.clear()
 
+    @synchronized("_lock")
     def get_dashboard(self) -> Dict[str, Any]:
         """Get device dashboard with device list."""
         if self._is_cached("dashboard"):
@@ -88,6 +93,7 @@ class HiBoostService:
         dashboard = self.get_dashboard()
         return dashboard.get("devices", [])
 
+    @synchronized("_lock")
     def get_device_detail(self, device_id: str) -> Dict[str, Any]:
         """Get full device detail with parsed RF parameters."""
         cache_key = f"detail:{device_id}"

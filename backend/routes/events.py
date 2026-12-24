@@ -136,7 +136,7 @@ def _enrich_alert(alert: dict) -> dict:
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.get("", response_model=EventListResponse)
-async def get_events(
+def get_events(
     device_id: Optional[str] = Query(None, description="Filter by device ID"),
     event_type: Optional[str] = Query(None, description="Filter by event type (connected, disconnected, online, offline, new_device)"),
     start_date: Optional[str] = Query(None, description="Start date in ISO format"),
@@ -197,7 +197,7 @@ async def get_events(
 
 
 @router.get("/{device_id}", response_model=EventListResponse)
-async def get_device_events(
+def get_device_events(
     device_id: str,
     event_type: Optional[str] = Query(None, description="Filter by event type"),
     start_date: Optional[str] = Query(None, description="Start date in ISO format"),
@@ -269,7 +269,7 @@ async def get_device_events(
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.get("/alerts", response_model=AlertListResponse)
-async def get_alerts(
+def get_alerts(
     device_id: Optional[str] = Query(None, description="Filter by device ID"),
     alert_type: Optional[str] = Query(None, description="Filter by alert type (new_device, device_reconnected, device_offline)"),
     dismissed: Optional[bool] = Query(False, description="Filter by dismissed status"),
@@ -326,7 +326,7 @@ async def get_alerts(
 
 # 2026-03-14: Moved from main.py — must be before /alerts/{device_id} to avoid shadowing
 @router.get("/alerts/unseen")
-async def get_unseen_alerts():
+def get_unseen_alerts():
     """Get alerts that haven't been shown as browser notifications yet."""
     if db is None:
         raise HTTPException(status_code=500, detail="Database not initialized")
@@ -359,7 +359,7 @@ class MarkSeenRequest(BaseModel):
 
 
 @router.post("/alerts/mark-seen")
-async def mark_alerts_seen(body: MarkSeenRequest):
+def mark_alerts_seen(body: MarkSeenRequest):
     """Mark alerts as seen (browser notification was shown)."""
     if db is None:
         raise HTTPException(status_code=500, detail="Database not initialized")
@@ -377,7 +377,7 @@ async def mark_alerts_seen(body: MarkSeenRequest):
 
 
 @router.get("/alerts/{device_id}", response_model=AlertListResponse)
-async def get_device_alerts(
+def get_device_alerts(
     device_id: str,
     alert_type: Optional[str] = Query(None, description="Filter by alert type"),
     dismissed: Optional[bool] = Query(False),
@@ -437,7 +437,7 @@ async def get_device_alerts(
 
 
 @router.post("/alerts/{alert_id}/dismiss", response_model=Dict[str, Any])
-async def dismiss_alert(
+def dismiss_alert(
     alert_id: str,
     request: AlertDismissRequest = None
 ):
@@ -478,7 +478,7 @@ async def dismiss_alert(
 
 
 @router.get("/stats", response_model=Dict[str, Any])
-async def get_event_stats():
+def get_event_stats():
     """
     Retrieve event statistics.
 

@@ -18,7 +18,7 @@ def set_digest_service(service):
 
 
 @router.get("/daily")
-async def get_daily_digest(date: Optional[str] = Query(None, description="Date in YYYY-MM-DD format, defaults to yesterday")) -> Dict[str, Any]:
+def get_daily_digest(date: Optional[str] = Query(None, description="Date in YYYY-MM-DD format, defaults to yesterday")) -> Dict[str, Any]:
     """Get daily digest summary for a given date (defaults to yesterday)."""
     if digest_service is None:
         raise HTTPException(status_code=500, detail="Digest service not initialized")

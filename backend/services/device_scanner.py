@@ -3,6 +3,7 @@ Device Scanner Service for HomeSentinel
 Implements ARP scanning, DHCP parsing, and device management
 """
 
+import threading
 import base64
 import ipaddress
 import subprocess
@@ -13,6 +14,7 @@ from typing import List, Optional, Dict
 from dataclasses import dataclass
 from datetime import datetime
 import uuid
+from services.synchronized import synchronized
 
 logger = logging.getLogger(__name__)
 
@@ -498,6 +500,7 @@ class NetworkDeviceService:
         self.oui_service = OUIService()
         self.arp_scanner = ARPScanner()
         self.dhcp_parser = DHCPParser()
+        self._scan_lock = threading.Lock()  # manual and background scans
         self._deco_client = None  # Set via set_deco_client() for Deco online status
         self._deco_node_macs_cache: set = set()  # 2026-03-14: Cache node MACs — reuse if API fails
         self._event_service = None  # Set via set_event_service() for event creation
@@ -787,6 +790,7 @@ class NetworkDeviceService:
 
         return merged
 
+    @synchronized("_scan_lock")
     def scan_and_update(self, subnet: str) -> dict:
         """Scan subnet and update device database with ARP + DHCP merge.
 

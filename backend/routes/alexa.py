@@ -197,7 +197,7 @@ def _get_oauth_config() -> Dict[str, str]:
 
 
 @router.get("/status")
-async def get_alexa_status() -> Dict[str, Any]:
+def get_alexa_status() -> Dict[str, Any]:
     """Get Alexa connection status"""
     if alexa_client is None:
         return {"configured": False, "authenticated": False, "cookies_set": False}
@@ -215,7 +215,7 @@ class CookieAuthRequest(BaseModel):
 
 
 @router.post("/cookies")
-async def set_alexa_cookies(req: CookieAuthRequest) -> Dict[str, Any]:
+def set_alexa_cookies(req: CookieAuthRequest) -> Dict[str, Any]:
     """Save browser cookies for Alexa web API access."""
     if alexa_client is None:
         raise HTTPException(status_code=500, detail="Alexa client not initialized")
@@ -233,7 +233,7 @@ async def set_alexa_cookies(req: CookieAuthRequest) -> Dict[str, Any]:
 
 
 @router.post("/cookies/test")
-async def test_alexa_cookies() -> Dict[str, Any]:
+def test_alexa_cookies() -> Dict[str, Any]:
     """Test if current cookies are valid."""
     if alexa_client is None:
         raise HTTPException(status_code=500, detail="Alexa client not initialized")
@@ -241,7 +241,7 @@ async def test_alexa_cookies() -> Dict[str, Any]:
 
 
 @router.post("/auth")
-async def start_alexa_auth(auth_req: AlexaAuthRequest) -> Dict[str, Any]:
+def start_alexa_auth(auth_req: AlexaAuthRequest) -> Dict[str, Any]:
     """Save Alexa OAuth credentials and return authorization URL"""
     if alexa_client is None:
         raise HTTPException(status_code=500, detail="Alexa client not initialized")
@@ -272,7 +272,7 @@ async def start_alexa_auth(auth_req: AlexaAuthRequest) -> Dict[str, Any]:
 
 
 @router.get("/auth/callback")
-async def alexa_auth_callback(code: str = "", state: str = "") -> Dict[str, Any]:
+def alexa_auth_callback(code: str = "", state: str = "") -> Dict[str, Any]:
     """Handle OAuth callback from Amazon"""
     if alexa_client is None:
         raise HTTPException(status_code=500, detail="Alexa client not initialized")
@@ -313,7 +313,7 @@ async def alexa_auth_callback(code: str = "", state: str = "") -> Dict[str, Any]
 
 
 @router.get("/devices")
-async def get_alexa_devices() -> Dict[str, Any]:
+def get_alexa_devices() -> Dict[str, Any]:
     """Get all Alexa devices with state"""
     if alexa_service is None:
         raise HTTPException(status_code=500, detail="Alexa service not initialized")
@@ -452,7 +452,7 @@ async def get_alexa_devices() -> Dict[str, Any]:
 
 
 @router.get("/devices/{endpoint_id}")
-async def get_alexa_device(endpoint_id: str) -> Dict[str, Any]:
+def get_alexa_device(endpoint_id: str) -> Dict[str, Any]:
     """Get a single Alexa device with current state"""
     if alexa_service is None:
         raise HTTPException(status_code=500, detail="Alexa service not initialized")
@@ -471,7 +471,7 @@ async def get_alexa_device(endpoint_id: str) -> Dict[str, Any]:
 
 
 @router.post("/devices/{endpoint_id}/command")
-async def send_device_command(endpoint_id: str, cmd: DeviceCommand) -> Dict[str, Any]:
+def send_device_command(endpoint_id: str, cmd: DeviceCommand) -> Dict[str, Any]:
     """Send a command to an Alexa device"""
     if alexa_service is None:
         raise HTTPException(status_code=500, detail="Alexa service not initialized")
@@ -495,7 +495,7 @@ async def send_device_command(endpoint_id: str, cmd: DeviceCommand) -> Dict[str,
 
 
 @router.get("/echo-devices")
-async def get_echo_devices() -> Dict[str, Any]:
+def get_echo_devices() -> Dict[str, Any]:
     """Get Echo device inventory"""
     if alexa_service is None:
         raise HTTPException(status_code=500, detail="Alexa service not initialized")
@@ -512,7 +512,7 @@ async def get_echo_devices() -> Dict[str, Any]:
 
 
 @router.post("/devices/{endpoint_id}/link")
-async def link_alexa_to_network(endpoint_id: str, link: AlexaDeviceLink) -> Dict[str, Any]:
+def link_alexa_to_network(endpoint_id: str, link: AlexaDeviceLink) -> Dict[str, Any]:
     """Manually link an Alexa device to a network device"""
     if db is None:
         raise HTTPException(status_code=500, detail="Database not initialized")
@@ -531,7 +531,7 @@ async def link_alexa_to_network(endpoint_id: str, link: AlexaDeviceLink) -> Dict
 
 
 @router.delete("/devices/{endpoint_id}/link/{network_device_id}")
-async def unlink_alexa_from_network(endpoint_id: str, network_device_id: str) -> Dict[str, Any]:
+def unlink_alexa_from_network(endpoint_id: str, network_device_id: str) -> Dict[str, Any]:
     """Unlink an Alexa device from a network device"""
     if db is None:
         raise HTTPException(status_code=500, detail="Database not initialized")
@@ -550,7 +550,7 @@ async def unlink_alexa_from_network(endpoint_id: str, network_device_id: str) ->
 
 
 @router.get("/links")
-async def get_all_links() -> Dict[str, Any]:
+def get_all_links() -> Dict[str, Any]:
     """Get all Alexa-to-network device links"""
     if db is None:
         raise HTTPException(status_code=500, detail="Database not initialized")
@@ -575,7 +575,7 @@ async def get_all_links() -> Dict[str, Any]:
 
 
 @router.get("/suggest-matches")
-async def suggest_matches() -> Dict[str, Any]:
+def suggest_matches() -> Dict[str, Any]:
     """Suggest Alexa-to-network device matches based on vendor and device type"""
     if alexa_service is None or db is None:
         raise HTTPException(status_code=500, detail="Service not initialized")
@@ -692,7 +692,7 @@ async def suggest_matches() -> Dict[str, Any]:
 
 
 @router.post("/apply-name/{network_device_id}")
-async def apply_alexa_name(network_device_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+def apply_alexa_name(network_device_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     """Apply an Alexa device name to a network device's friendly_name"""
     if db is None:
         raise HTTPException(status_code=500, detail="Database not initialized")
@@ -724,7 +724,7 @@ async def apply_alexa_name(network_device_id: str, body: Dict[str, Any]) -> Dict
 # See: https://developer.amazon.com/en-US/docs/alexa/alexa-smart-properties/endpoint-api.html#connection-object
 
 @router.post("/import-mac-addresses")
-async def import_alexa_mac_addresses() -> Dict[str, Any]:
+def import_alexa_mac_addresses() -> Dict[str, Any]:
     """Pull MAC addresses from Alexa Echo/Fire devices and auto-link to network devices.
 
     # 2026-03-09: Rewritten to use /api/device-wifi-details as primary source.
@@ -881,7 +881,7 @@ async def import_alexa_mac_addresses() -> Dict[str, Any]:
 
 
 @router.get("/smart-home/devices")
-async def get_smart_home_controllable() -> Dict[str, Any]:
+def get_smart_home_controllable() -> Dict[str, Any]:
     """Get all controllable smart home devices (plugs, lights, etc.)
     with on/off capability. Excludes Echo devices, scenes, and groups."""
     if alexa_client is None:
@@ -930,7 +930,7 @@ class SmartHomeCommand(BaseModel):
 
 
 @router.post("/smart-home/{entity_id}/control")
-async def control_smart_home_device(entity_id: str, cmd: SmartHomeCommand) -> Dict[str, Any]:
+def control_smart_home_device(entity_id: str, cmd: SmartHomeCommand) -> Dict[str, Any]:
     """Control a smart home device (plug/light) via cookie-based API."""
     if alexa_client is None:
         raise HTTPException(status_code=500, detail="Alexa client not initialized")
@@ -1082,7 +1082,7 @@ class AssociateRequest(BaseModel):
 
 
 @router.post("/smart-home/{entity_id}/identify/associate")
-async def identify_associate(entity_id: str, body: AssociateRequest) -> Dict[str, Any]:
+def identify_associate(entity_id: str, body: AssociateRequest) -> Dict[str, Any]:
     """Step 3: Link a dropped MAC to this Alexa entity in the DB.
     Sets alexa_name and alexa_device_type on the network_devices row.
     """
@@ -1091,6 +1091,18 @@ async def identify_associate(entity_id: str, body: AssociateRequest) -> Dict[str
 
     mac_norm = body.mac_address.lower().replace("-", ":")
 
+    # Look up the Alexa entity name if not provided
+    alexa_name = body.alexa_name
+    if not alexa_name and alexa_client and alexa_client.has_cookies():
+        try:
+            entities = alexa_client.get_smart_home_devices()
+            for e in entities:
+                if e.get("id") == entity_id:
+                    alexa_name = e.get("displayName", "")
+                    break
+        except Exception:
+            pass
+
     with db.get_connection() as conn:
         cursor = conn.cursor()
         # Check device exists
@@ -1098,18 +1110,6 @@ async def identify_associate(entity_id: str, body: AssociateRequest) -> Dict[str
         row = cursor.fetchone()
         if not row:
             raise HTTPException(status_code=404, detail=f"No network device with MAC {mac_norm}")
-
-        # Look up the Alexa entity name if not provided
-        alexa_name = body.alexa_name
-        if not alexa_name and alexa_client and alexa_client.has_cookies():
-            try:
-                entities = alexa_client.get_smart_home_devices()
-                for e in entities:
-                    if e.get("id") == entity_id:
-                        alexa_name = e.get("displayName", "")
-                        break
-            except Exception:
-                pass
 
         # Update the network device with Alexa association
         cursor.execute(
@@ -1129,7 +1129,7 @@ async def identify_associate(entity_id: str, body: AssociateRequest) -> Dict[str
 
 
 @router.get("/smart-home/candidates")
-async def get_smart_home_mac_candidates() -> Dict[str, Any]:
+def get_smart_home_mac_candidates() -> Dict[str, Any]:
     """Match Alexa smart home devices to network MACs by manufacturer OUI.
 
     Uses known OUI prefixes for Amazon smart devices:
@@ -1258,13 +1258,13 @@ class LambdaCommandRequest(BaseModel):
 
 
 @router.post("/lambda/token")
-async def lambda_store_token(req: LambdaTokenRequest) -> Dict[str, Any]:
+def lambda_store_token(req: LambdaTokenRequest) -> Dict[str, Any]:
     """Receive and store bearer token forwarded from the Lambda."""
     raise HTTPException(status_code=503, detail="Lambda integration is disabled")
 
 
 @router.post("/lambda/accept-grant")
-async def lambda_accept_grant(req: LambdaAcceptGrantRequest) -> Dict[str, Any]:
+def lambda_accept_grant(req: LambdaAcceptGrantRequest) -> Dict[str, Any]:
     """Handle AcceptGrant - exchange auth code for long-lived tokens."""
     raise HTTPException(status_code=503, detail="Lambda integration is disabled")
 
@@ -1543,13 +1543,13 @@ def _build_chester_endpoints() -> List[Dict[str, Any]]:
 
 
 @router.get("/lambda/discover", dependencies=[Depends(require_bearer_token)])
-async def lambda_discover() -> Dict[str, Any]:
+def lambda_discover() -> Dict[str, Any]:
     """Return cached Alexa endpoints. Alexa enforces 8s timeout so we must respond fast."""
     raise HTTPException(status_code=503, detail="Lambda integration is disabled")
 
 
 @router.post("/lambda/refresh-cache")
-async def lambda_refresh_cache() -> Dict[str, Any]:
+def lambda_refresh_cache() -> Dict[str, Any]:
     """Refresh discovery + state caches (called by Lambda warmup every 5 min)."""
     raise HTTPException(status_code=503, detail="Lambda integration is disabled")
 
@@ -1679,7 +1679,7 @@ async def _build_all_endpoints() -> Dict[str, Any]:
 # ─── State Reporting ──────────────────────────────────────────────────────────
 
 @router.get("/lambda/state/{endpoint_id}", dependencies=[Depends(require_bearer_token)])
-async def lambda_get_state(endpoint_id: str) -> Dict[str, Any]:
+def lambda_get_state(endpoint_id: str) -> Dict[str, Any]:
     """Return cached device state for Alexa ReportState."""
     raise HTTPException(status_code=503, detail="Lambda integration is disabled")
 
@@ -1887,7 +1887,7 @@ async def _get_chester_state(ts: str) -> Dict[str, Any]:
 # ─── Command Handling ─────────────────────────────────────────────────────────
 
 @router.post("/lambda/command", dependencies=[Depends(require_bearer_token)])
-async def lambda_command(req: LambdaCommandRequest) -> Dict[str, Any]:
+def lambda_command(req: LambdaCommandRequest) -> Dict[str, Any]:
     """Handle commands forwarded from the Lambda.
 
     Dispatches to Deco/Chester based on endpoint_id and namespace.

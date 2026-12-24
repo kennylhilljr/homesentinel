@@ -23,17 +23,16 @@ MIGRATIONS_PATH = os.path.join(_SCRIPT_DIR, "migrations")
 class Database:
     """Database connection and management class.
 
-    # 2026-03-12: Uses WAL journal mode for concurrent read/write safety.
-    # Reads are lock-free (WAL allows concurrent readers). Writes are serialized
-    # via a threading.Lock to prevent "database is locked" errors from concurrent
-    # write attempts. This avoids a full aiosqlite migration while fixing the
-    # actual concurrency issue (multiple threads/coroutines writing simultaneously).
+    Uses WAL journal mode. One connection is shared by every thread, so its
+    transaction and cursor state are shared too: reads and writes both take
+    ``lock``, which is re-entrant so repository methods can call each other.
+    Never make a network call while holding it.
     """
 
     def __init__(self, db_path: str = DB_PATH):
         self.db_path = db_path
         self.connection = None
-        self._write_lock = threading.Lock()  # 2026-03-12: Serialize writes
+        self.lock = threading.RLock()
         self._ensure_db_dir()
         self._init_db()
 
@@ -60,18 +59,15 @@ class Database:
 
     @contextmanager
     def get_connection(self):
-        """Get a database connection for reads (lock-free in WAL mode).
-
-        # 2026-03-12: Reads don't need the write lock — WAL mode allows
-        # concurrent readers alongside a single writer.
-        """
-        if self.connection is None:
-            self._init_db()
-        try:
-            yield self.connection
-        except sqlite3.Error as e:
-            logger.error(f"Database error: {e}")
-            raise
+        """Get the shared connection for reads, holding the connection lock."""
+        with self.lock:
+            if self.connection is None:
+                self._init_db()
+            try:
+                yield self.connection
+            except sqlite3.Error as e:
+                logger.error(f"Database error: {e}")
+                raise
 
     @contextmanager
     def write_connection(self):
@@ -83,7 +79,7 @@ class Database:
         """
         if self.connection is None:
             self._init_db()
-        with self._write_lock:
+        with self.lock:
             try:
                 yield self.connection
             except sqlite3.Error as e:

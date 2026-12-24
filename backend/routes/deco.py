@@ -9,9 +9,11 @@ from pydantic import BaseModel
 from typing import Dict, Any, Optional
 import asyncio
 import logging
+import threading
 import time
 
 from services.deco_client import InvalidCredentialsError
+from services.synchronized import locked_by
 from services.deco_service import (
     BAND_STEERING_UNSUPPORTED_MESSAGE,
     WIFI_UPDATE_UNSUPPORTED_MESSAGE,
@@ -110,7 +112,7 @@ def _get_node_friendly_name(node_mac: str) -> Optional[str]:
 
 
 @router.get("/nodes")
-async def get_deco_nodes() -> Dict[str, Any]:
+def get_deco_nodes() -> Dict[str, Any]:
     """
     Get list of Deco nodes with detailed status information
 
@@ -149,7 +151,7 @@ async def get_deco_nodes() -> Dict[str, Any]:
 
 
 @router.get("/nodes/{node_id}")
-async def get_deco_node(node_id: str) -> Dict[str, Any]:
+def get_deco_node(node_id: str) -> Dict[str, Any]:
     """
     Get detailed information for a specific Deco node
 
@@ -190,7 +192,7 @@ async def get_deco_node(node_id: str) -> Dict[str, Any]:
 
 
 @router.post("/nodes/refresh")
-async def refresh_deco_nodes() -> Dict[str, Any]:
+def refresh_deco_nodes() -> Dict[str, Any]:
     """
     Manually refresh Deco node list (bypass cache)
 
@@ -228,7 +230,7 @@ async def refresh_deco_nodes() -> Dict[str, Any]:
 
 
 @router.post("/auto-name-nodes")
-async def auto_name_deco_nodes() -> Dict[str, Any]:
+def auto_name_deco_nodes() -> Dict[str, Any]:
     """Auto-name network devices that match Deco node MACs."""
     if deco_service is None:
         raise HTTPException(status_code=500, detail="Deco service not initialized")
@@ -271,7 +273,7 @@ async def auto_name_deco_nodes() -> Dict[str, Any]:
 
 
 @router.get("/clients")
-async def get_deco_clients() -> Dict[str, Any]:
+def get_deco_clients() -> Dict[str, Any]:
     """Get raw Deco client list with names and MAC addresses.
 
     Tries cloud passthrough first, falls back to local API if cloud returns empty.
@@ -302,7 +304,7 @@ async def get_deco_clients() -> Dict[str, Any]:
 
 
 @router.post("/import-client-names")
-async def import_deco_client_names() -> Dict[str, Any]:
+def import_deco_client_names() -> Dict[str, Any]:
     """Import client names from local Deco API into network device records.
 
     Fetches the client list from the local Deco API (which has device names like
@@ -381,12 +383,18 @@ async def rename_deco_client(request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail="mac_address and new_name are required")
 
     try:
-        deco_service.deco_client.rename_client(mac_address, new_name)
+        await asyncio.to_thread(deco_service.deco_client.rename_client, mac_address, new_name)
     except Exception as e:
         logger.error(f"Deco rename failed: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to rename on Deco: {str(e)}")
 
-    # Update deco_name in network_devices
+    await asyncio.to_thread(_store_renamed_client, mac_address, new_name)
+
+    return {"success": True, "mac_address": mac_address, "new_name": new_name}
+
+
+def _store_renamed_client(mac_address: str, new_name: str) -> None:
+    """Update deco_name and friendly_name in network_devices."""
     if correlation_service and correlation_service.db:
         mac_clean = mac_address.lower().replace("-", "").replace(":", "").replace(" ", "")
         if len(mac_clean) == 12:
@@ -399,11 +407,9 @@ async def rename_deco_client(request: Request) -> Dict[str, Any]:
                 )
                 conn.commit()
 
-    return {"success": True, "mac_address": mac_address, "new_name": new_name}
-
 
 @router.get("/clients-merged")
-async def get_merged_deco_clients() -> Dict[str, Any]:
+def get_merged_deco_clients() -> Dict[str, Any]:
     """
     Get merged view of Deco connected clients and locally-discovered devices
 
@@ -468,7 +474,7 @@ async def get_merged_deco_clients() -> Dict[str, Any]:
 
 
 @router.post("/sync-names-from-alexa")
-async def sync_deco_names_from_alexa(req: AlexaNameSyncRequest) -> Dict[str, Any]:
+def sync_deco_names_from_alexa(req: AlexaNameSyncRequest) -> Dict[str, Any]:
     """
     Sync linked Alexa device names into network device friendly names.
 
@@ -489,7 +495,7 @@ async def sync_deco_names_from_alexa(req: AlexaNameSyncRequest) -> Dict[str, Any
 
 
 @router.get("/wifi-config")
-async def get_wifi_config() -> Dict[str, Any]:
+def get_wifi_config() -> Dict[str, Any]:
     """
     Get WiFi configuration including SSID, bands, and channel settings
 
@@ -586,7 +592,7 @@ async def update_wifi_config(request: Request) -> Dict[str, Any]:
 
 
 @router.get("/qos")
-async def get_qos_settings() -> Dict[str, Any]:
+def get_qos_settings() -> Dict[str, Any]:
     """
     Get QoS (Quality of Service) settings and per-device bandwidth allocation
 
@@ -796,7 +802,7 @@ async def set_client_mesh(request: Request) -> Dict[str, Any]:
             raise HTTPException(status_code=400, detail="mac_address and mesh_enabled are required")
 
         client = deco_service.deco_client
-        result = client.set_client_mesh(mac_address, bool(mesh_enabled))
+        result = await asyncio.to_thread(client.set_client_mesh, mac_address, bool(mesh_enabled))
         error_code = result.get("error_code", -1)
 
         return {
@@ -815,7 +821,7 @@ async def set_client_mesh(request: Request) -> Dict[str, Any]:
 
 # 2026-03-11: Trigger Deco mesh network optimization
 @router.post("/optimize-network")
-async def optimize_network() -> Dict[str, Any]:
+def optimize_network() -> Dict[str, Any]:
     """Trigger Deco mesh network optimization.
     Re-evaluates channel assignments, band steering, and client-node associations.
     """
@@ -841,7 +847,7 @@ async def optimize_network() -> Dict[str, Any]:
 
 
 @router.get("/topology")
-async def get_topology() -> Dict[str, Any]:
+def get_topology() -> Dict[str, Any]:
     """
     Get network topology showing Deco nodes and their connected devices.
     2026-03-13: Cached for 60s at route level to avoid slow Deco API re-queries.
@@ -1103,9 +1109,14 @@ async def get_topology() -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"Failed to fetch topology: {str(e)}")
 
 
+# pyplot keeps global state, so only one thread may render at a time.
+_render_lock = threading.Lock()
+
+
 # 2026-03-11: NetworkX-based topology graph rendered as SVG.
 @router.get("/topology-graph")
-async def get_topology_graph() -> Response:
+@locked_by(_render_lock)
+def get_topology_graph() -> Response:
     """Generate an SVG network topology graph using NetworkX.
     2026-03-13: Cached for 60s to avoid re-rendering matplotlib SVG on every page load.
     """

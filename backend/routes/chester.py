@@ -5,6 +5,7 @@ Chester 5G Router API routes.
 2026-05-11: Added /static-ip for per-device DHCP reservations.
 """
 
+import asyncio
 import logging
 from typing import Any, Dict
 
@@ -39,7 +40,7 @@ def set_device_repo(repo):
 
 
 @router.get("/status")
-async def get_chester_status() -> Dict[str, Any]:
+def get_chester_status() -> Dict[str, Any]:
     if chester_service is None:
         raise HTTPException(status_code=500, detail="Chester service not initialized")
     try:
@@ -53,7 +54,7 @@ async def get_chester_status() -> Dict[str, Any]:
 
 
 @router.get("/cellular")
-async def get_chester_cellular() -> Dict[str, Any]:
+def get_chester_cellular() -> Dict[str, Any]:
     if chester_service is None:
         raise HTTPException(status_code=500, detail="Chester service not initialized")
     try:
@@ -68,7 +69,7 @@ async def get_chester_cellular() -> Dict[str, Any]:
 
 # 2026-03-11: Full system info matching Chester web UI home page
 @router.get("/system-info")
-async def get_chester_system_info() -> Dict[str, Any]:
+def get_chester_system_info() -> Dict[str, Any]:
     """Get full Chester system and cellular signal info.
 
     Returns all fields shown on the Chester web UI status page:
@@ -89,7 +90,7 @@ async def get_chester_system_info() -> Dict[str, Any]:
 
 
 @router.get("/band-config")
-async def get_chester_band_config() -> Dict[str, Any]:
+def get_chester_band_config() -> Dict[str, Any]:
     """Get band lock configuration."""
     if chester_service is None:
         raise HTTPException(status_code=500, detail="Chester service not initialized")
@@ -104,7 +105,7 @@ async def get_chester_band_config() -> Dict[str, Any]:
 
 
 @router.get("/traffic")
-async def get_chester_traffic() -> Dict[str, Any]:
+def get_chester_traffic() -> Dict[str, Any]:
     """Get LTE data usage / traffic statistics."""
     if chester_service is None:
         raise HTTPException(status_code=500, detail="Chester service not initialized")
@@ -165,7 +166,7 @@ async def set_static_ip(request: Request) -> Dict[str, Any]:
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
-    device = device_repo.get_by_mac(mac_norm)
+    device = await asyncio.to_thread(device_repo.get_by_mac, mac_norm)
     if device is None:
         raise HTTPException(status_code=404, detail=f"Device {mac_norm} not found")
 
@@ -186,7 +187,8 @@ async def set_static_ip(request: Request) -> Dict[str, Any]:
     )
 
     try:
-        result = chester_client.set_static_lease(
+        result = await asyncio.to_thread(
+            chester_client.set_static_lease,
             mac_address=mac_norm,
             ip_address=reserved_ip or "",
             hostname=hostname,
@@ -201,7 +203,8 @@ async def set_static_ip(request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(e)) from e
 
     if result.get("success"):
-        device_repo.set_static_ip_reservation(
+        await asyncio.to_thread(
+            device_repo.set_static_ip_reservation,
             mac_address=mac_norm,
             enabled=bool(enabled),
             reserved_ip=reserved_ip if enabled else None,

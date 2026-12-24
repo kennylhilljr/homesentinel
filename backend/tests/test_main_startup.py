@@ -18,7 +18,8 @@ import main  # noqa: E402
 from middleware import auth as auth_middleware  # noqa: E402
 
 KEY = "s3cr3t-key-value"
-POLICY_VARS = ("HOMESENTINEL_HOST", "HOMESENTINEL_API_KEY", "HOMESENTINEL_ALLOW_INSECURE_BIND", "BACKEND_PORT")
+POLICY_VARS = ("HOMESENTINEL_HOST", "HOMESENTINEL_API_KEY", "HOMESENTINEL_ALLOW_INSECURE_BIND", "BACKEND_PORT",
+               "HOMESENTINEL_UI_PORT")
 
 
 @pytest.fixture
@@ -135,13 +136,14 @@ main.run_server(cert_dir=sys.argv[1])
 """
 
 
-def _start_server(source, *args):
+def _start_server(source, *args, env_extra=None):
     """Start `python -c source *args` from the backend dir on a free port; return (proc, port)."""
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     env = {k: v for k, v in os.environ.items() if k not in POLICY_VARS}
     env["BACKEND_PORT"] = str(port)
+    env.update(env_extra or {})
     backend_dir = os.path.dirname(os.path.abspath(main.__file__))
     proc = subprocess.Popen([sys.executable, "-c", source, *args], cwd=backend_dir, env=env)
     return proc, port
@@ -159,7 +161,7 @@ def _wait_until_listening(proc, port):
             time.sleep(0.1)
 
 
-def test_sigterm_exits_zero_so_launchd_does_not_restart(tmp_path):
+def test_sigterm_exits_zero(tmp_path):
     proc, port = _start_server(STUB_SERVER, str(tmp_path))
     try:
         _wait_until_listening(proc, port)
@@ -220,3 +222,76 @@ def test_sigterm_with_open_sse_stream_runs_shutdown_hook_and_exits_zero(tmp_path
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+
+
+def _free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _get_status(port, path="/"):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        conn.request("GET", path)
+        return conn.getresponse().status
+    finally:
+        conn.close()
+
+
+def test_ui_port_serves_the_same_app_over_plain_http(tmp_path):
+    ui_port = _free_port()
+    proc, port = _start_server(STUB_SERVER, str(tmp_path), env_extra={"HOMESENTINEL_UI_PORT": str(ui_port)})
+    try:
+        _wait_until_listening(proc, port)
+        _wait_until_listening(proc, ui_port)
+        assert _get_status(port) == 200
+        assert _get_status(ui_port) == 200
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=30) == 0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+def test_sigterm_with_a_stream_open_on_the_ui_port_still_exits_zero(tmp_path):
+    marker = tmp_path / "shutdown-ran"
+    ui_port = _free_port()
+    proc, port = _start_server(
+        SSE_SERVER, str(tmp_path), str(marker), env_extra={"HOMESENTINEL_UI_PORT": str(ui_port)}
+    )
+    conn = None
+    try:
+        _wait_until_listening(proc, port)
+        _wait_until_listening(proc, ui_port)
+        conn = http.client.HTTPConnection("127.0.0.1", ui_port, timeout=10)
+        conn.request("GET", "/api/sse/events")
+        response = conn.getresponse()
+        assert response.readline() == b"event: connected\n"
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=15) == 0
+        assert marker.read_text() == "ran"
+    finally:
+        if conn is not None:
+            conn.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+
+def test_busy_ui_port_does_not_stop_the_backend(tmp_path):
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        ui_port = taken.getsockname()[1]
+        proc, port = _start_server(STUB_SERVER, str(tmp_path), env_extra={"HOMESENTINEL_UI_PORT": str(ui_port)})
+        try:
+            _wait_until_listening(proc, port)
+            assert _get_status(port) == 200
+            proc.send_signal(signal.SIGTERM)
+            assert proc.wait(timeout=30) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()

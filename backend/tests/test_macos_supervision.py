@@ -1,0 +1,295 @@
+"""Install, state, stop/start and rollback behaviour of the macOS scripts."""
+
+import os
+import plistlib
+import shutil
+import sqlite3
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from tests.macos_stubs import stub_environment
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+BACKEND = "com.homesentinel.backend"
+FRONTEND = "com.homesentinel.frontend"
+WATCHDOG = "com.homesentinel.watchdog"
+
+
+class Mac:
+    """A temporary HOME, a clean clone of the project and stubbed system commands."""
+
+    def __init__(self, tmp_path):
+        self.tmp = tmp_path
+        self.env = stub_environment(
+            tmp_path,
+            curl="#!/bin/bash\nprintf 200\n",
+            lsof="#!/bin/bash\nexit 0\n",
+        )
+        self.home = Path(self.env["HOME"])
+        self.clone = tmp_path / "clone"
+        shutil.copytree(PROJECT_ROOT / "scripts", self.clone / "scripts")
+        shutil.copy2(PROJECT_ROOT / "homesentinel-ctl.sh", self.clone)
+        (self.clone / "backend").mkdir()
+        (self.clone / "backend" / "requirements.txt").write_text("")
+        (self.clone / "frontend").mkdir()
+        self.runtime = self.home / "Library" / "Application Support" / "HomeSentinel"
+        self.app = self.runtime / "app" / "backend"
+        self.data = self.runtime / "data"
+        self.agents = self.home / "Library" / "LaunchAgents"
+
+    def run(self, script, *args):
+        return subprocess.run(
+            ["bash", str(self.clone / script), *args],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+
+    def install(self, *args):
+        return self.run("scripts/install-macos-runtime.sh", *args)
+
+    def plist(self, label):
+        return plistlib.loads((self.agents / f"{label}.plist").read_bytes())
+
+    def loaded(self):
+        folder = self.home / "loaded"
+        return sorted(os.listdir(folder)) if folder.exists() else []
+
+
+@pytest.fixture
+def mac(tmp_path):
+    return Mac(tmp_path)
+
+
+def _state(folder, marker):
+    """A credential key and certificates with recognisable, fake content."""
+    (folder / "certs").mkdir(parents=True, exist_ok=True)
+    (folder / ".credential_key").write_text(f"{marker}-key")
+    (folder / "certs" / "cert.pem").write_text(f"{marker}-cert")
+    (folder / "certs" / "key.pem").write_text(f"{marker}-tls-key")
+
+
+def _read_state(folder):
+    names = (".credential_key", "certs/cert.pem", "certs/key.pem")
+    return [(folder / name).read_text() for name in names]
+
+
+def _database(path, value):
+    """A WAL database whose row is still only in the -wal file; keep it open."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(path)
+    connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute("PRAGMA wal_autocheckpoint=0")
+    connection.execute("CREATE TABLE marker (value TEXT)")
+    connection.execute("INSERT INTO marker VALUES (?)", (value,))
+    connection.commit()
+    return connection
+
+
+def _marker(path):
+    connection = sqlite3.connect(path)
+    try:
+        return connection.execute("SELECT value FROM marker").fetchone()[0]
+    finally:
+        connection.close()
+
+
+# ── Install ──────────────────────────────────────────────────────────────────
+
+
+def test_install_runs_one_supervised_backend_and_a_watchdog(mac):
+    result = mac.install()
+
+    assert result.returncode == 0, result.stderr
+    assert mac.loaded() == [BACKEND, WATCHDOG]
+    backend = mac.plist(BACKEND)
+    assert backend["KeepAlive"] is True
+    assert backend["EnvironmentVariables"]["HOMESENTINEL_UI_PORT"] == "2026"
+    assert backend["EnvironmentVariables"]["DB_PATH"] == str(
+        mac.data / "homesentinel.db"
+    )
+    watchdog = mac.plist(WATCHDOG)
+    assert watchdog["StartInterval"] == 30
+    assert watchdog["ProgramArguments"][-1] == str(
+        mac.runtime / "app" / "scripts" / "watchdog.sh"
+    )
+    for plist in (backend, watchdog):
+        for key in ("StandardOutPath", "StandardErrorPath"):
+            assert plist[key].startswith(
+                str(mac.home / "Library" / "Logs" / "HomeSentinel")
+            )
+
+
+def test_install_builds_the_dashboard_and_retires_the_dev_server(mac):
+    mac.agents.mkdir(parents=True)
+    (mac.agents / f"{FRONTEND}.plist").write_text("old dev server agent")
+    (mac.home / "loaded").mkdir()
+    (mac.home / "loaded" / FRONTEND).touch()
+
+    result = mac.install()
+
+    assert result.returncode == 0, result.stderr
+    assert (mac.home / "npm.log").read_text().splitlines() == [
+        "npm ci",
+        "npm run build",
+    ]
+    assert (mac.runtime / "app" / "frontend" / "build" / "index.html").is_file()
+    assert not (mac.agents / f"{FRONTEND}.plist").exists()
+    assert FRONTEND not in mac.loaded()
+    backups = list((mac.runtime / "plist-backups").glob(f"*/{FRONTEND}.plist"))
+    assert [b.read_text() for b in backups] == ["old dev server agent"]
+
+
+# ── State survives a reinstall ───────────────────────────────────────────────
+
+
+def test_upgrade_from_a_clean_clone_keeps_the_key_and_certificates(mac):
+    _state(mac.app, "live")
+
+    result = mac.install()
+
+    assert result.returncode == 0, result.stderr
+    assert _read_state(mac.data) == ["live-key", "live-cert", "live-tls-key"]
+    assert (mac.data / ".credential_key").stat().st_mode & 0o777 == 0o600
+    assert _read_state(mac.app) == [
+        "live-key",
+        "live-cert",
+        "live-tls-key",
+    ]  # for a rollback
+    assert mac.install().returncode == 0
+    assert _read_state(mac.app) == ["live-key", "live-cert", "live-tls-key"]
+
+
+def test_install_never_overwrites_state_in_the_data_folder(mac):
+    _state(mac.data, "kept")
+    _state(mac.app, "app")
+    _state(mac.clone / "backend", "clone")
+    kept = _database(mac.data / "homesentinel.db", "kept")
+    other = _database(mac.clone / "backend" / "homesentinel.db", "clone")
+
+    result = mac.install()
+
+    assert result.returncode == 0, result.stderr
+    assert _read_state(mac.data) == ["kept-key", "kept-cert", "kept-tls-key"]
+    assert _marker(mac.data / "homesentinel.db") == "kept"
+    kept.close()
+    other.close()
+
+
+@pytest.mark.parametrize("where", ["app", "clone"])
+def test_first_database_is_copied_completely_even_in_wal_mode(mac, where):
+    source = mac.app if where == "app" else mac.clone / "backend"
+    live = _database(source / "homesentinel.db", where)
+
+    result = mac.install()
+
+    assert result.returncode == 0, result.stderr
+    assert _marker(mac.data / "homesentinel.db") == where
+    live.close()
+
+
+# ── Import from another folder ───────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("layout", ["backend", "data"])
+def test_import_state_from_another_folder(mac, layout):
+    other = mac.tmp / "other"
+    _state(other / layout, "imported")
+    live = _database(other / layout / "homesentinel.db", "imported")
+
+    result = mac.install("--import-state", str(other))
+
+    assert result.returncode == 0, result.stderr
+    assert _marker(mac.data / "homesentinel.db") == "imported"
+    assert _read_state(mac.data) == [
+        "imported-key",
+        "imported-cert",
+        "imported-tls-key",
+    ]
+    live.close()
+
+
+@pytest.mark.parametrize("existing", ["database", "key"])
+def test_import_refuses_to_replace_existing_state(mac, existing):
+    other = mac.tmp / "other"
+    _state(other / "backend", "imported")
+    live = _database(other / "backend" / "homesentinel.db", "imported")
+    mac.data.mkdir(parents=True)
+    if existing == "database":
+        _database(mac.data / "homesentinel.db", "mine").close()
+    else:
+        (mac.data / ".credential_key").write_text("mine-key")
+
+    result = mac.install("--import-state", str(other))
+
+    assert result.returncode != 0
+    assert "Refusing to import" in result.stderr
+    if existing == "database":
+        assert _marker(mac.data / "homesentinel.db") == "mine"
+        assert not (mac.data / ".credential_key").exists()
+    else:
+        assert (mac.data / ".credential_key").read_text() == "mine-key"
+        assert not (mac.data / "homesentinel.db").exists()
+    assert not (mac.home / "launchctl.log").exists()  # nothing was touched
+    live.close()
+
+
+def test_import_of_a_folder_without_a_database_fails(mac):
+    result = mac.install("--import-state", str(mac.tmp / "nothing-here"))
+
+    assert result.returncode != 0
+    assert "no HomeSentinel database" in result.stderr
+
+
+# ── Stop, start, rollback ────────────────────────────────────────────────────
+
+
+def test_stop_unloads_everything_and_start_brings_it_back(mac):
+    assert mac.install().returncode == 0
+
+    assert mac.run("homesentinel-ctl.sh", "stop").returncode == 0
+    assert mac.loaded() == []
+    calls = (mac.home / "launchctl.log").read_text()
+    assert calls.rindex(f"bootout gui/{os.getuid()}/{WATCHDOG}") < calls.rindex(
+        f"bootout gui/{os.getuid()}/{BACKEND}"
+    ), "the watchdog must go first"
+
+    assert mac.run("homesentinel-ctl.sh", "start").returncode == 0
+    assert mac.loaded() == [BACKEND, WATCHDOG]
+
+    assert mac.run("homesentinel-ctl.sh", "restart").returncode == 0
+    assert mac.loaded() == [BACKEND, WATCHDOG]
+
+
+def test_dashboard_controls_without_a_frontend_agent(mac):
+    assert mac.install().returncode == 0
+    (mac.home / "launchctl.log").write_text("")
+
+    assert (
+        mac.run("scripts/control-macos-service.sh", "frontend", "restart").returncode
+        == 0
+    )
+    assert (
+        f"kickstart -k gui/{os.getuid()}/{BACKEND}"
+        in (mac.home / "launchctl.log").read_text()
+    )
+    stop = mac.run("scripts/control-macos-service.sh", "frontend", "stop")
+    assert stop.returncode != 0
+    assert "served by the backend" in stop.stderr
+
+
+def test_rollback_removes_the_watchdog_and_restores_the_old_agents(mac):
+    mac.agents.mkdir(parents=True)
+    for label in (BACKEND, FRONTEND):
+        (mac.agents / f"{label}.plist").write_text(f"old {label}")
+    assert mac.install().returncode == 0
+
+    result = mac.run("scripts/rollback-macos-runtime.sh")
+
+    assert result.returncode == 0, result.stderr
+    assert mac.loaded() == [BACKEND, FRONTEND]
+    assert not (mac.agents / f"{WATCHDOG}.plist").exists()
+    assert (mac.agents / f"{FRONTEND}.plist").read_text() == f"old {FRONTEND}"
