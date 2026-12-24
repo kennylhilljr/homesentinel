@@ -20,13 +20,14 @@ from binascii import b2a_hex
 from hashlib import md5
 from typing import Optional, Dict, Any, List
 from datetime import datetime, timedelta
-from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+from services.availability import fail_fast_session
+from services.synchronized import ReentrantLock, synchronized
 
 # 2026-03-11: Module-level lock for local API access.
 # The Deco only allows one active session — concurrent local sessions
 # invalidate each other's stok. Serialize all local API calls.
-_local_api_lock = threading.Lock()
+_local_api_lock = ReentrantLock()
 
 # Main WiFi bands in admin/wireless?form=wlan and their display labels; see
 # tests/fixtures/deco_wlan_read.json. DecoService reads these bands and
@@ -185,6 +186,9 @@ class DecoClient:
         self.username = os.getenv("DECO_USERNAME", "")
         self.password = os.getenv("DECO_PASSWORD", "")
 
+        # The same lock as the temporary clients' sections below, so their logins
+        # do not invalidate this session. Per-node clients get their own.
+        self._request_lock = _local_api_lock
         self._http_session = self._create_session()
 
         logger.info(
@@ -192,18 +196,20 @@ class DecoClient:
         )
 
     def _create_session(self) -> requests.Session:
-        session = requests.Session()
+        # An unreachable router is not retried here: see services/availability.py.
         retry_strategy = Retry(
-            total=3,
+            total=1,
+            connect=0,
+            read=0,
             status_forcelist=[429, 500, 502, 503, 504],
             allowed_methods=["HEAD", "GET", "POST", "PUT", "DELETE"],
-            backoff_factor=1,
+            backoff_factor=0.5,
+            raise_on_status=False,
+            respect_retry_after_header=False,
         )
-        adapter = HTTPAdapter(max_retries=retry_strategy)
-        session.mount("http://", adapter)
-        session.mount("https://", adapter)
-        return session
+        return fail_fast_session(max_retries=retry_strategy)
 
+    @synchronized("_request_lock")
     def authenticate(self, username: Optional[str] = None, password: Optional[str] = None) -> str:
         username = username or self.username
         password = password or self.password
@@ -407,6 +413,7 @@ class DecoClient:
         except (KeyError, json.JSONDecodeError) as e:
             raise InvalidCredentialsError(f"Failed to parse login response: {e}; Raw: {response.text}")
 
+    @synchronized("_request_lock")
     def _local_encrypted_request(self, path: str, data: str, _retry: bool = False) -> Dict[str, Any]:
         """Make an encrypted request to the local Deco API.
 
@@ -696,6 +703,8 @@ class DecoClient:
         node_client = DecoClient(local_endpoint=endpoint, use_cloud=False, verify_ssl=False)
         node_client.username = "admin"
         node_client.password = self.password
+        # Nodes are read in parallel while the caller holds _local_api_lock.
+        node_client._request_lock = threading.RLock()
         try:
             node_client._http_session.adapters["http://"].max_retries = 0  # fail fast, no retry storm
         except Exception:
@@ -943,6 +952,7 @@ class DecoClient:
             finally:
                 local_client.close()
 
+    @synchronized("_request_lock")
     def rename_client(self, mac_address: str, new_name: str) -> bool:
         """Rename a client device on the Deco router via local API.
 
@@ -1001,6 +1011,7 @@ class DecoClient:
             local_client.close()
 
     # 2026-03-10: Toggle client_mesh (mesh steering) for a specific client device.
+    @synchronized("_request_lock")
     def set_client_mesh(self, mac_address: str, mesh_enabled: bool) -> Dict[str, Any]:
         """Toggle mesh steering for a client device via local Deco API.
 

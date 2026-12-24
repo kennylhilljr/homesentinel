@@ -63,6 +63,7 @@ def set_hiboost_client(client):
 
 
 # 2026-03-12: Extracted _get_setting/_set_setting to utils.py for reuse
+from services import availability
 from utils import get_setting as _get_setting_impl, set_setting as _set_setting_impl
 # 2026-03-12: Encrypted credential storage
 from utils import store_encrypted_setting, load_encrypted_setting
@@ -209,8 +210,9 @@ def load_chester_credentials_on_startup():
 
 
 @router.post("/deco/credentials")
-async def save_deco_credentials(creds: DecoCredentials) -> Dict[str, Any]:
+def save_deco_credentials(creds: DecoCredentials) -> Dict[str, Any]:
     """Save Deco credentials and update the client"""
+    availability.reset()
     if deco_client is None:
         raise HTTPException(status_code=500, detail="Deco client not initialized")
 
@@ -253,7 +255,7 @@ async def save_deco_credentials(creds: DecoCredentials) -> Dict[str, Any]:
 
 
 @router.get("/deco/status")
-async def get_deco_status() -> Dict[str, Any]:
+def get_deco_status() -> Dict[str, Any]:
     """Get Deco connection status (without exposing credentials)"""
     if deco_client is None:
         return {
@@ -265,6 +267,7 @@ async def get_deco_status() -> Dict[str, Any]:
 
     has_credentials = bool(deco_client.username and deco_client.password)
     return {
+        **availability.status(deco_client.active_endpoint),
         "configured": has_credentials,
         "authenticated": deco_client.is_authenticated(),
         "mode": "cloud" if deco_client.use_cloud else "local",
@@ -274,8 +277,9 @@ async def get_deco_status() -> Dict[str, Any]:
 
 
 @router.post("/deco/test")
-async def test_deco_connection(creds: DecoCredentials) -> Dict[str, Any]:
+def test_deco_connection(creds: DecoCredentials) -> Dict[str, Any]:
     """Test Deco connection with provided credentials"""
+    availability.reset()
     from services.deco_client import DecoClient, InvalidCredentialsError, APIConnectionError
 
     try:
@@ -313,8 +317,9 @@ async def test_deco_connection(creds: DecoCredentials) -> Dict[str, Any]:
 
 
 @router.post("/chester/credentials")
-async def save_chester_credentials(creds: ChesterCredentials) -> Dict[str, Any]:
+def save_chester_credentials(creds: ChesterCredentials) -> Dict[str, Any]:
     """Save Chester router credentials and update client config"""
+    availability.reset()
     if chester_client is None:
         raise HTTPException(status_code=500, detail="Chester client not initialized")
 
@@ -347,7 +352,7 @@ async def save_chester_credentials(creds: ChesterCredentials) -> Dict[str, Any]:
 
 
 @router.get("/chester/status")
-async def get_chester_status() -> Dict[str, Any]:
+def get_chester_status() -> Dict[str, Any]:
     """Get Chester connection status (without exposing password)"""
     if chester_client is None:
         return {
@@ -359,6 +364,7 @@ async def get_chester_status() -> Dict[str, Any]:
 
     has_credentials = bool(chester_client.username and chester_client.password)
     return {
+        **availability.status(chester_client.base_url),
         "configured": has_credentials,
         "authenticated": not chester_client._needs_login() if has_credentials else False,
         "host": chester_client.host,
@@ -369,8 +375,9 @@ async def get_chester_status() -> Dict[str, Any]:
 
 
 @router.post("/chester/test")
-async def test_chester_connection(creds: ChesterCredentials) -> Dict[str, Any]:
+def test_chester_connection(creds: ChesterCredentials) -> Dict[str, Any]:
     """Test Chester/OpenWrt connection with provided credentials"""
+    availability.reset()
     from services.chester_client import ChesterClient
 
     test_client = ChesterClient(
@@ -438,8 +445,9 @@ def load_hiboost_credentials_on_startup():
 
 
 @router.post("/hiboost/credentials", dependencies=[Depends(require_hiboost_enabled)])
-async def save_hiboost_credentials(creds: HiBoostCredentials) -> Dict[str, Any]:
+def save_hiboost_credentials(creds: HiBoostCredentials) -> Dict[str, Any]:
     """Save HiBoost Signal Supervisor credentials."""
+    availability.reset()
     if hiboost_client is None:
         raise HTTPException(status_code=500, detail="HiBoost client not initialized")
 
@@ -453,13 +461,14 @@ async def save_hiboost_credentials(creds: HiBoostCredentials) -> Dict[str, Any]:
 
 
 @router.get("/hiboost/status", dependencies=[Depends(require_hiboost_enabled)])
-async def get_hiboost_settings_status() -> Dict[str, Any]:
+def get_hiboost_settings_status() -> Dict[str, Any]:
     """Get HiBoost connection status (without exposing password)."""
     if hiboost_client is None:
         return {"configured": False, "authenticated": False, "account": None}
 
     has_credentials = bool(hiboost_client.account and hiboost_client.password)
     return {
+        **availability.status(hiboost_client.api_url),
         "configured": has_credentials,
         "authenticated": not hiboost_client._needs_login() if has_credentials else False,
         "account": hiboost_client.account if has_credentials else None,
@@ -467,8 +476,9 @@ async def get_hiboost_settings_status() -> Dict[str, Any]:
 
 
 @router.post("/hiboost/test", dependencies=[Depends(require_hiboost_enabled)])
-async def test_hiboost_connection(creds: HiBoostCredentials) -> Dict[str, Any]:
+def test_hiboost_connection(creds: HiBoostCredentials) -> Dict[str, Any]:
     """Test HiBoost Signal Supervisor connection with provided credentials."""
+    availability.reset()
     from services.hiboost_client import HiBoostClient
 
     test_client = HiBoostClient(account=creds.account, password=creds.password)

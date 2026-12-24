@@ -10,6 +10,8 @@ BACKEND_PLIST_NAME="com.homesentinel.backend.plist"
 FRONTEND_PLIST_NAME="com.homesentinel.frontend.plist"
 BACKEND_PLIST="$AGENT_ROOT/$BACKEND_PLIST_NAME"
 FRONTEND_PLIST="$AGENT_ROOT/$FRONTEND_PLIST_NAME"
+WATCHDOG_LABEL="com.homesentinel.watchdog"
+WATCHDOG_PLIST_NAME="com.homesentinel.watchdog.plist"
 USER_DOMAIN="gui/$(id -u)"
 
 if [ ! -f "$BACKUP_POINTER" ]; then
@@ -23,14 +25,18 @@ if [ ! -d "$BACKUP_ROOT" ]; then
   exit 1
 fi
 
+launchctl bootout "$USER_DOMAIN/$WATCHDOG_LABEL" 2>/dev/null || true
 launchctl bootout "$USER_DOMAIN/$BACKEND_LABEL" 2>/dev/null || true
 launchctl bootout "$USER_DOMAIN/$FRONTEND_LABEL" 2>/dev/null || true
 
-for name in "$BACKEND_PLIST_NAME" "$FRONTEND_PLIST_NAME"; do
+for name in "$BACKEND_PLIST_NAME" "$FRONTEND_PLIST_NAME" "$WATCHDOG_PLIST_NAME"; do
   if [ -f "$BACKUP_ROOT/$name" ]; then
     cp -p "$BACKUP_ROOT/$name" "$AGENT_ROOT/$name"
     plutil -lint "$AGENT_ROOT/$name"
     launchctl bootstrap "$USER_DOMAIN" "$AGENT_ROOT/$name"
+  else
+    # The install added this agent, so reversing the install removes it.
+    rm -f "$AGENT_ROOT/$name"
   fi
 done
 

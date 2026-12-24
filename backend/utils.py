@@ -10,6 +10,7 @@ import json
 import logging
 from typing import Optional
 from cryptography.fernet import Fernet
+from paths import state_path, write_new_file
 
 logger = logging.getLogger(__name__)
 
@@ -83,22 +84,20 @@ def normalize_mac(mac: str) -> str:
 # ---------------------------------------------------------------------------
 # 2026-03-12: Credential encryption at rest
 # Key sourced from CREDENTIAL_KEY env var, or auto-generated and persisted
-# to a .credential_key file alongside the backend code.
+# to a .credential_key file in the data folder (see paths.py).
 # ---------------------------------------------------------------------------
 
 def _get_cipher() -> Fernet:
     """Build a Fernet cipher from env var or auto-generated key file."""
     key = os.getenv("CREDENTIAL_KEY")
     if not key:
-        key_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".credential_key")
+        key_path = state_path(".credential_key")
         if os.path.exists(key_path):
             with open(key_path, "r") as f:
                 key = f.read().strip()
         else:
             key = Fernet.generate_key().decode()
-            with open(key_path, "w") as f:
-                f.write(key)
-            os.chmod(key_path, 0o600)
+            write_new_file(key_path, key.encode())
     return Fernet(key.encode() if isinstance(key, str) else key)
 
 

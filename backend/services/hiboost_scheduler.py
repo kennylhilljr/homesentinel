@@ -24,6 +24,7 @@ class HiBoostScheduler:
         self.interval = interval
         self._task: Optional[asyncio.Task] = None
         self._running = False
+        self.initial_delay = 10
 
     async def start(self):
         """Start the polling loop."""
@@ -46,10 +47,10 @@ class HiBoostScheduler:
 
     async def _poll_loop(self):
         # Initial poll after short delay to let startup finish
-        await asyncio.sleep(10)
+        await asyncio.sleep(self.initial_delay)
         while self._running:
             try:
-                self._record_snapshot()
+                await asyncio.to_thread(self._record_snapshot)
             except Exception as e:
                 logger.error(f"HiBoost poll failed: {e}")
             try:

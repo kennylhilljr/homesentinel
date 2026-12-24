@@ -8,6 +8,8 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
+from fastapi.exception_handlers import http_exception_handler
+from starlette.exceptions import HTTPException as StarletteHTTPException
 import uvicorn
 import os
 import signal
@@ -23,8 +25,10 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # Import database and services
+from paths import state_path
+from ui_port import bind_ui_socket, serve_with_ui_port
 from db import Database, NetworkDeviceRepository, DeviceGroupRepository, DeviceGroupMemberRepository, DeviceEventRepository, DeviceAlertRepository
-from services import NetworkDeviceService, DeviceSearchService, EventService
+from services import NetworkDeviceService, DeviceSearchService, EventService, availability
 from services.polling_service import PollingServiceManager
 from services.oui_service import OUIService
 from services.deco_service import DecoService
@@ -96,6 +100,30 @@ elif (_FRONTEND_BUILD / "assets").is_dir():
     # Vite build layout: build/assets/
     app.mount("/assets", StaticFiles(directory=str(_FRONTEND_BUILD / "assets")), name="static")
     logger.info(f"Serving Vite build from {_FRONTEND_BUILD}")
+
+# Which client's address decides whether an API area is reachable.
+_INTEGRATIONS = (
+    ("/api/deco/", "Deco", lambda: getattr(getattr(deco_routes.deco_service, "deco_client", None), "active_endpoint", None)),
+    ("/api/chester/", "Chester", lambda: getattr(chester_routes.chester_client, "base_url", None)),
+    ("/api/hiboost/", "HiBoost", lambda: getattr(hiboost_routes.hiboost_client, "api_url", None)),
+)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def report_unavailable_integration(request: Request, exc: StarletteHTTPException):
+    """Turn a failure from a cooling-down integration into 503 "... is unavailable"."""
+    if exc.status_code in (500, 502):
+        for prefix, name, url in _INTEGRATIONS:
+            if request.url.path.startswith(prefix) and (address := url()):
+                state = availability.status(address)
+                if not state["available"]:
+                    exc = StarletteHTTPException(
+                        status_code=503,
+                        detail=f"{name} is unavailable",
+                        headers={"Retry-After": str(state["retry_after_seconds"])},
+                    )
+    return await http_exception_handler(request, exc)
+
 
 # Include routes
 app.include_router(deco_routes.router)
@@ -429,12 +457,12 @@ async def shutdown_event():
 
     # Close Deco client
     if deco_client:
-        deco_client.close()
+        await asyncio.to_thread(deco_client.close)
         logger.info("Deco client closed")
 
     # Close Chester client
     if chester_client:
-        chester_client.close()
+        await asyncio.to_thread(chester_client.close)
         logger.info("Chester client closed")
 
     # Close Alarm.com client
@@ -449,7 +477,7 @@ async def shutdown_event():
 
     # Close HiBoost client
     if hiboost_client_instance:
-        hiboost_client_instance.close()
+        await asyncio.to_thread(hiboost_client_instance.close)
         logger.info("HiBoost client closed")
 
     # Close database
@@ -482,7 +510,7 @@ async def health():
 
 
 @app.get("/api/devices")
-async def get_devices():
+def get_devices():
     """Get list of discovered devices"""
     if device_service is None:
         raise HTTPException(status_code=500, detail="Device service not initialized")
@@ -496,7 +524,7 @@ async def get_devices():
 
 
 @app.get("/api/devices/online")
-async def get_online_devices():
+def get_online_devices():
     """Get list of online devices"""
     if device_service is None:
         raise HTTPException(status_code=500, detail="Device service not initialized")
@@ -510,7 +538,7 @@ async def get_online_devices():
 
 
 @app.get("/api/devices/offline")
-async def get_offline_devices():
+def get_offline_devices():
     """Get list of offline devices"""
     if device_service is None:
         raise HTTPException(status_code=500, detail="Device service not initialized")
@@ -524,7 +552,7 @@ async def get_offline_devices():
 
 
 @app.get("/api/devices/search")
-async def search_devices(q: str = "", status: Optional[str] = None):
+def search_devices(q: str = "", status: Optional[str] = None):
     """
     Search for devices across multiple fields.
 
@@ -561,7 +589,7 @@ async def search_devices(q: str = "", status: Optional[str] = None):
 
 # 2026-03-12: Home network detection + auto-scan control
 @app.get("/api/network/home-status")
-async def get_home_status():
+def get_home_status():
     """Check if server is on the home network and return auto-scan state."""
     from services.polling_service import check_home_network
     status = check_home_network()
@@ -574,7 +602,7 @@ async def get_home_status():
 
 
 @app.post("/api/network/auto-scan")
-async def toggle_auto_scan(enabled: bool):
+def toggle_auto_scan(enabled: bool):
     """Toggle auto-scan on/off. When off, background scans are paused."""
     poller = polling_manager.get_poller()
     if poller is None:
@@ -584,7 +612,7 @@ async def toggle_auto_scan(enabled: bool):
 
 
 @app.get("/api/config/polling")
-async def get_polling_config():
+def get_polling_config():
     """Get polling configuration"""
     if device_service is None:
         raise HTTPException(status_code=500, detail="Device service not initialized")
@@ -602,7 +630,7 @@ async def get_polling_config():
 
 
 @app.post("/api/config/polling")
-async def update_polling_config(interval: int):
+def update_polling_config(interval: int):
     """Update polling interval"""
     if device_service is None:
         raise HTTPException(status_code=500, detail="Device service not initialized")
@@ -622,7 +650,7 @@ async def update_polling_config(interval: int):
 
 
 @app.post("/api/devices/scan-now")
-async def trigger_manual_scan():
+def trigger_manual_scan():
     """Manually trigger a network scan"""
     if device_service is None:
         raise HTTPException(status_code=500, detail="Device service not initialized")
@@ -646,7 +674,7 @@ async def trigger_manual_scan():
 
 # Device metadata endpoints
 @app.get("/api/devices/{device_id}")
-async def get_device_details(device_id: str):
+def get_device_details(device_id: str):
     """Get full device details including vendor information"""
     if device_service is None:
         raise HTTPException(status_code=500, detail="Device service not initialized")
@@ -660,7 +688,7 @@ async def get_device_details(device_id: str):
 
 # 2026-03-12: Device presence history for timeline heatmap
 @app.get("/api/devices/{device_id}/presence-history")
-async def get_device_presence_history(device_id: str, days: int = 7):
+def get_device_presence_history(device_id: str, days: int = 7):
     """Get per-day presence history for a device (hourly online/offline)."""
     if event_service is None:
         raise HTTPException(status_code=500, detail="Event service not initialized")
@@ -672,7 +700,7 @@ async def get_device_presence_history(device_id: str, days: int = 7):
 
 
 @app.put("/api/devices/{device_id}")
-async def update_device(device_id: str, updates: DeviceUpdate):
+def update_device(device_id: str, updates: DeviceUpdate):
     """Update device metadata"""
     if device_service is None:
         raise HTTPException(status_code=500, detail="Device service not initialized")
@@ -704,7 +732,7 @@ async def update_device(device_id: str, updates: DeviceUpdate):
 
 
 @app.delete("/api/devices/{device_id}")
-async def delete_device(device_id: str):
+def delete_device(device_id: str):
     """Permanently delete a device from the database"""
     if device_service is None:
         raise HTTPException(status_code=500, detail="Device service not initialized")
@@ -723,7 +751,7 @@ async def delete_device(device_id: str):
 
 # Device Group endpoints
 @app.post("/api/device-groups")
-async def create_device_group(group_data: DeviceGroupCreate):
+def create_device_group(group_data: DeviceGroupCreate):
     """Create a new device group"""
     if group_repo is None:
         raise HTTPException(status_code=500, detail="Group service not initialized")
@@ -738,7 +766,7 @@ async def create_device_group(group_data: DeviceGroupCreate):
 
 
 @app.get("/api/device-groups")
-async def list_device_groups():
+def list_device_groups():
     """List all device groups"""
     if group_repo is None:
         raise HTTPException(status_code=500, detail="Group service not initialized")
@@ -755,7 +783,7 @@ async def list_device_groups():
 
 
 @app.get("/api/device-groups/{group_id}")
-async def get_device_group(group_id: str):
+def get_device_group(group_id: str):
     """Get group details with members"""
     if group_repo is None or member_repo is None:
         raise HTTPException(status_code=500, detail="Group service not initialized")
@@ -777,7 +805,7 @@ async def get_device_group(group_id: str):
 
 
 @app.put("/api/device-groups/{group_id}")
-async def update_device_group(group_id: str, updates: DeviceGroupUpdate):
+def update_device_group(group_id: str, updates: DeviceGroupUpdate):
     """Update group metadata"""
     if group_repo is None:
         raise HTTPException(status_code=500, detail="Group service not initialized")
@@ -795,7 +823,7 @@ async def update_device_group(group_id: str, updates: DeviceGroupUpdate):
 
 
 @app.delete("/api/device-groups/{group_id}")
-async def delete_device_group(group_id: str):
+def delete_device_group(group_id: str):
     """Delete a device group"""
     if group_repo is None:
         raise HTTPException(status_code=500, detail="Group service not initialized")
@@ -812,7 +840,7 @@ async def delete_device_group(group_id: str):
 
 
 @app.post("/api/device-groups/{group_id}/members")
-async def add_device_to_group(group_id: str, member_data: DeviceGroupMemberAdd):
+def add_device_to_group(group_id: str, member_data: DeviceGroupMemberAdd):
     """Add device to group"""
     if group_repo is None or member_repo is None:
         raise HTTPException(status_code=500, detail="Group service not initialized")
@@ -834,7 +862,7 @@ async def add_device_to_group(group_id: str, member_data: DeviceGroupMemberAdd):
 
 
 @app.delete("/api/device-groups/{group_id}/members/{device_id}")
-async def remove_device_from_group(group_id: str, device_id: str):
+def remove_device_from_group(group_id: str, device_id: str):
     """Remove device from group"""
     if group_repo is None or member_repo is None:
         raise HTTPException(status_code=500, detail="Group service not initialized")
@@ -853,7 +881,7 @@ async def remove_device_from_group(group_id: str, device_id: str):
 # Event and Alert Endpoints
 # 2026-03-12: Added Query validation for limit/offset to prevent abuse
 @app.get("/api/events")
-async def get_events(
+def get_events(
     device_id: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
@@ -894,7 +922,7 @@ async def get_events(
 
 # 2026-03-12: Added Query validation for limit/offset
 @app.get("/api/events/alerts")
-async def get_alerts(
+def get_alerts(
     limit: int = Query(default=50, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
 ):
@@ -915,7 +943,7 @@ async def get_alerts(
 
 
 @app.post("/api/events/alerts/{alert_id}/dismiss")
-async def dismiss_alert(alert_id: str, body: AlertDismiss = None):
+def dismiss_alert(alert_id: str, body: AlertDismiss = None):
     """Dismiss an alert"""
     if event_service is None:
         raise HTTPException(status_code=500, detail="Event service not initialized")
@@ -934,7 +962,7 @@ async def dismiss_alert(alert_id: str, body: AlertDismiss = None):
 
 
 @app.get("/api/events/stats")
-async def get_event_stats():
+def get_event_stats():
     """Get event statistics"""
     if event_service is None:
         raise HTTPException(status_code=500, detail="Event service not initialized")
@@ -983,11 +1011,12 @@ def run_server(cert_dir=None):
     # so the policy can never report auth=on for an app that runs without it.
     env = dict(os.environ)
     env["HOMESENTINEL_API_KEY"] = auth_middleware.HOMESENTINEL_API_KEY
-    cert_dir = cert_dir or os.path.join(os.path.dirname(os.path.abspath(__file__)), "certs")
+    if cert_dir:
+        cert_file, key_file = os.path.join(cert_dir, "cert.pem"), os.path.join(cert_dir, "key.pem")
+    else:
+        cert_file, key_file = state_path("certs/cert.pem"), state_path("certs/key.pem")
     try:
-        config = resolve_startup_config(
-            env, os.path.join(cert_dir, "cert.pem"), os.path.join(cert_dir, "key.pem")
-        )
+        config = resolve_startup_config(env, cert_file, key_file)
     except StartupPolicyError as e:
         logger.error("Refusing to start: %s", e)
         raise SystemExit(1)
@@ -999,11 +1028,10 @@ def run_server(cert_dir=None):
         logger.warning(
             "HOMESENTINEL_ALLOW_INSECURE_BIND is set: non-loopback bind may lack API key auth or TLS"
         )
-    # uvicorn >= 0.29 re-raises SIGTERM after its graceful shutdown. Exit 0 then, or launchd
-    # (KeepAlive SuccessfulExit=false) restarts a backend that was asked to stop.
+    # uvicorn >= 0.29 re-raises SIGTERM after its graceful shutdown. Exit 0 then: a stop
+    # that was asked for is not a failure.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    uvicorn.run(
-        app,
+    options = dict(
         host=config.host,
         port=config.port,
         ssl_certfile=config.ssl_certfile,
@@ -1014,6 +1042,13 @@ def run_server(cert_dir=None):
         # exit timeout.
         timeout_graceful_shutdown=5,
     )
+    # A local install also serves the dashboard over plain HTTP on loopback.
+    ui_port = env.get("HOMESENTINEL_UI_PORT")
+    sock = bind_ui_socket(int(ui_port)) if ui_port else None
+    if sock is not None:
+        serve_with_ui_port(app, options, sock)
+    else:
+        uvicorn.run(app, **options)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ def set_health_service(service):
 
 
 @router.get("/health-score")
-async def get_health_score() -> Dict[str, Any]:
+def get_health_score() -> Dict[str, Any]:
     """Get composite network health score (0-100) with breakdown."""
     if health_service is None:
         raise HTTPException(status_code=500, detail="Health service not initialized")

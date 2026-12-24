@@ -59,7 +59,7 @@ class RFSwitchUpdate(BaseModel):
 
 
 @router.get("/status")
-async def get_hiboost_status() -> Dict[str, Any]:
+def get_hiboost_status() -> Dict[str, Any]:
     """Get HiBoost connection status and device overview."""
     if hiboost_service is None:
         return {"connected": False, "error": "HiBoost service not initialized"}
@@ -82,7 +82,7 @@ async def get_hiboost_status() -> Dict[str, Any]:
 
 
 @router.get("/devices")
-async def get_hiboost_devices() -> Dict[str, Any]:
+def get_hiboost_devices() -> Dict[str, Any]:
     """List all registered HiBoost devices."""
     if hiboost_service is None:
         raise HTTPException(status_code=500, detail="HiBoost service not initialized")
@@ -96,7 +96,7 @@ async def get_hiboost_devices() -> Dict[str, Any]:
 
 
 @router.get("/devices/{device_id}")
-async def get_hiboost_device_detail(device_id: str) -> Dict[str, Any]:
+def get_hiboost_device_detail(device_id: str) -> Dict[str, Any]:
     """Get full device detail with parsed RF parameters."""
     if hiboost_service is None:
         raise HTTPException(status_code=500, detail="HiBoost service not initialized")
@@ -109,7 +109,7 @@ async def get_hiboost_device_detail(device_id: str) -> Dict[str, Any]:
 
 
 @router.get("/devices/{device_id}/rf-params")
-async def get_hiboost_rf_params(device_id: str) -> Dict[str, Any]:
+def get_hiboost_rf_params(device_id: str) -> Dict[str, Any]:
     """Get all RF parameters for all bands."""
     if hiboost_service is None:
         raise HTTPException(status_code=500, detail="HiBoost service not initialized")
@@ -122,7 +122,7 @@ async def get_hiboost_rf_params(device_id: str) -> Dict[str, Any]:
 
 
 @router.get("/devices/{device_id}/bands/{band_name}")
-async def get_hiboost_band(device_id: str, band_name: str) -> Dict[str, Any]:
+def get_hiboost_band(device_id: str, band_name: str) -> Dict[str, Any]:
     """Get RF parameters for a specific band."""
     if hiboost_service is None:
         raise HTTPException(status_code=500, detail="HiBoost service not initialized")
@@ -138,7 +138,7 @@ async def get_hiboost_band(device_id: str, band_name: str) -> Dict[str, Any]:
 
 
 @router.post("/devices/{device_id}/mgc")
-async def update_hiboost_mgc(device_id: str, update: MGCUpdate) -> Dict[str, Any]:
+def update_hiboost_mgc(device_id: str, update: MGCUpdate) -> Dict[str, Any]:
     """Update MGC (Manual Gain Control) for a band. Values 0-20 dB."""
     if hiboost_service is None:
         raise HTTPException(status_code=500, detail="HiBoost service not initialized")
@@ -153,7 +153,7 @@ async def update_hiboost_mgc(device_id: str, update: MGCUpdate) -> Dict[str, Any
 
 
 @router.post("/devices/{device_id}/rf-switch")
-async def update_hiboost_rf_switch(device_id: str, update: RFSwitchUpdate) -> Dict[str, Any]:
+def update_hiboost_rf_switch(device_id: str, update: RFSwitchUpdate) -> Dict[str, Any]:
     """Toggle RF switch for a band on/off."""
     if hiboost_service is None:
         raise HTTPException(status_code=500, detail="HiBoost service not initialized")
@@ -166,7 +166,7 @@ async def update_hiboost_rf_switch(device_id: str, update: RFSwitchUpdate) -> Di
 
 
 @router.post("/devices/{device_id}/refresh")
-async def refresh_hiboost_device(device_id: str) -> Dict[str, Any]:
+def refresh_hiboost_device(device_id: str) -> Dict[str, Any]:
     """Force refresh device data (clear cache)."""
     if hiboost_service is None:
         raise HTTPException(status_code=500, detail="HiBoost service not initialized")
@@ -180,7 +180,7 @@ async def refresh_hiboost_device(device_id: str) -> Dict[str, Any]:
 
 
 @router.get("/history")
-async def get_hiboost_history(hours: int = Query(default=24, ge=1)) -> Dict[str, Any]:
+def get_hiboost_history(hours: int = Query(default=24, ge=1)) -> Dict[str, Any]:
     """Get historical RF data for charting. Returns time-series per band."""
     if _db is None:
         raise HTTPException(status_code=500, detail="Database not initialized")

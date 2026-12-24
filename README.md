@@ -161,7 +161,24 @@ The Vite dev server serves plain HTTP and listens on `127.0.0.1` only. A non-loo
 
 ### macOS background service
 
-`scripts/install-macos-runtime.sh` installs a launchd runtime under `~/Library/Application Support/HomeSentinel`. `./homesentinel-ctl.sh [status|start|stop|restart]` controls the two launchd services (`com.homesentinel.backend` and `com.homesentinel.frontend`). `scripts/rollback-macos-runtime.sh` reverses an install. The installer does not copy `HIBOOST_ENABLED` into the service, so to turn HiBoost off there, add it under `EnvironmentVariables` in the backend's launchd plist and reload the service. A reinstall rewrites that file.
+`scripts/install-macos-runtime.sh` installs a launchd runtime under `~/Library/Application Support/HomeSentinel`. It builds the dashboard and starts two agents:
+
+- `com.homesentinel.backend` serves the API on port 8443 and the dashboard at http://localhost:2026. Port 2026 is plain HTTP on 127.0.0.1 only. launchd restarts the backend after any exit.
+- `com.homesentinel.watchdog` runs every 30 seconds. It restarts a backend that has failed to answer `/api/health` three times in a row, and it allows time after a start or a sleep.
+
+`./homesentinel-ctl.sh [status|start|stop|restart]` controls both. `stop` unloads them, so they stay stopped until `start` or the next login. `scripts/rollback-macos-runtime.sh` reverses an install.
+
+The database, credential key and certificates live in the `data` folder of the runtime, and an upgrade does not overwrite them. To bring them over from another HomeSentinel folder on the first install, name that folder (the path below is an example):
+
+```bash
+./scripts/install-macos-runtime.sh --import-state "$HOME/homesentinel-old"
+```
+
+The import refuses to run if a database is already installed. Logs are in `~/Library/Logs/HomeSentinel`; the watchdog rotates each one at 5 MB and keeps one old copy.
+
+A device that fails to connect twice in a row is skipped for 60 seconds. Deco, Chester and HiBoost requests that fail for that reason answer 503 during that time, and the next call after it tries the device again.
+
+HiBoost is on by default. To install with it off, run `HIBOOST_ENABLED=false ./scripts/install-macos-runtime.sh`. Later installs keep that choice until you pass another value.
 
 ## Configuration
 
@@ -173,6 +190,7 @@ The backend reads settings from its process environment. Nothing loads `.env` fo
 | `HOMESENTINEL_HOST` | `127.0.0.1` | Backend bind address |
 | `HOMESENTINEL_API_KEY` | empty | Key for `X-API-Key` auth. Empty disables auth. Required on non-loopback binds |
 | `HOMESENTINEL_ALLOW_INSECURE_BIND` | empty | Set to `1` to skip the bind safety checks |
+| `HOMESENTINEL_UI_PORT` | empty | Also serve the app over plain HTTP on this port, 127.0.0.1 only |
 | `HOMESENTINEL_FRONTEND_HOST` | `127.0.0.1` | Vite dev server bind address |
 | `HOMESENTINEL_PROXY_TARGET` | `https://localhost:8443` | Backend URL the dev server proxies `/api` to |
 | `CORS_ORIGINS` | `localhost:2026,localhost:8443` | Allowed origins, comma separated |
@@ -284,7 +302,7 @@ CI also runs `flake8 . --select=E9,F` and `pip-audit` on the backend, and `npm a
 
 ## Troubleshooting
 
-- Port in use: find the process with `lsof -i :8443` (backend) or `lsof -i :2026` (frontend), then stop it.
+- Port in use: find the process with `lsof -i :8443` (backend) or `lsof -i :2026` (dashboard), then stop it.
 - TLS errors: remove `backend/certs/` and run `bash scripts/gen-cert.sh`.
 - Deco login fails: check the credentials in the Tether app, and use `DECO_MODE=cloud` unless you reach the router's local interface.
 - Speed tests do not run: confirm the router has the Ookla CLI (firmware 2.4.0 or newer) and re-run `./scripts/setup-chester-ssh-key.sh`. Some Chester firmware clears `/etc/dropbear/authorized_keys` on reboot. "Chester host key changed" means the pinned key no longer matches. Delete `~/.ssh/homesentinel_known_hosts` only if you reflashed the router. Otherwise find out why first.

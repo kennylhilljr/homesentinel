@@ -6,6 +6,7 @@ Alarm.com API Routes for HomeSentinel
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Optional, Dict, Any
+import asyncio
 import logging
 import os
 
@@ -115,7 +116,7 @@ def load_alarm_com_credentials_on_startup():
 # --- Credential endpoints ---
 
 @router.post("/credentials")
-async def save_alarm_com_credentials(creds: AlarmComCredentials) -> Dict[str, Any]:
+def save_alarm_com_credentials(creds: AlarmComCredentials) -> Dict[str, Any]:
     """Save Alarm.com credentials and update the client."""
     if alarm_com_client is None:
         raise HTTPException(status_code=500, detail="Alarm.com client not initialized")
@@ -139,7 +140,7 @@ async def save_alarm_com_credentials(creds: AlarmComCredentials) -> Dict[str, An
 
 
 @router.get("/status")
-async def get_alarm_com_status() -> Dict[str, Any]:
+def get_alarm_com_status() -> Dict[str, Any]:
     """Get Alarm.com connection status (without exposing credentials)."""
     if alarm_com_client is None:
         return {"configured": False, "logged_in": False, "username": None}
@@ -177,6 +178,14 @@ async def request_otp(body: OtpRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(e))
 
 
+def _persist_two_factor_cookie(cookie: str) -> None:
+    with db.get_connection() as conn:
+        existing = load_encrypted_setting(conn, "alarm_com_credentials")
+        if existing:
+            existing["two_factor_cookie"] = cookie
+            store_encrypted_setting(conn, "alarm_com_credentials", existing)
+
+
 @router.post("/otp/submit")
 async def submit_otp(body: OtpSubmit) -> Dict[str, Any]:
     """Submit OTP code. Returns 2FA cookie on success (save for future logins)."""
@@ -187,12 +196,7 @@ async def submit_otp(body: OtpSubmit) -> Dict[str, Any]:
         # Persist the 2FA cookie so future restarts don't need OTP again
         # 2026-03-12: Use encrypted storage
         if result.get("two_factor_cookie"):
-            with db.get_connection() as conn:
-                existing = load_encrypted_setting(conn, "alarm_com_credentials")
-            if existing:
-                existing["two_factor_cookie"] = result["two_factor_cookie"]
-                with db.get_connection() as conn:
-                    store_encrypted_setting(conn, "alarm_com_credentials", existing)
+            await asyncio.to_thread(_persist_two_factor_cookie, result["two_factor_cookie"])
         return result
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))

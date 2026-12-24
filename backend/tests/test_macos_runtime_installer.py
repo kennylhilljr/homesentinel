@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -37,7 +38,8 @@ def test_installed_backend_uses_external_database_and_logs():
     assert "DB_PATH" in installer
     assert "data/homesentinel.db" in installer
     assert "backend.stderr.log" in installer
-    assert "frontend.stderr.log" in installer
+    assert "watchdog.log" in installer
+    assert "/tmp" not in installer
 
 
 def test_service_control_script_is_allowlisted_and_never_accepts_a_pid():
@@ -56,15 +58,20 @@ def test_frontend_launch_agent_does_not_force_wildcard_host():
     assert "<string>--host</string>" not in installer
 
 
-def test_frontend_launch_agent_defaults_to_loopback():
+def test_dashboard_port_is_served_by_the_backend_not_a_dev_server():
     installer = (PROJECT_ROOT / "scripts" / "install-macos-runtime.sh").read_text()
-    assert "<key>HOMESENTINEL_FRONTEND_HOST</key><string>${HOMESENTINEL_FRONTEND_HOST:-127.0.0.1}</string>" in installer
+    assert "<key>HOMESENTINEL_UI_PORT</key>" in installer
+    assert "vite.js" not in installer
+    assert "HOMESENTINEL_FRONTEND_HOST" not in installer
 
 
 FAKE_PYTHON = """#!/bin/bash
 # Stub interpreter: reports itself as Python {version}.
 if [ "$1" = "-c" ]; then
   exec {real} -c 'import sys; raise SystemExit(0 if {version_tuple} >= (3, 11) else 1)'
+fi
+if [[ "$1" == *.py ]]; then
+  exec {real} "$@"
 fi
 if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then
   mkdir -p "$3/bin"
@@ -87,6 +94,11 @@ def _write_fake_python(path, version):
 
 def _run_installer(tmp_path, python_version):
     home = tmp_path / "home"
+    clone = tmp_path / "clone"
+    shutil.copytree(PROJECT_ROOT / "scripts", clone / "scripts")
+    (clone / "backend").mkdir()
+    (clone / "backend" / "requirements.txt").write_text("")
+    (clone / "frontend").mkdir()
     stubs = tmp_path / "stubs"
     stubs.mkdir()
     # Fail at the npm step, before any launch agent is written or loaded.
@@ -103,7 +115,7 @@ def _run_installer(tmp_path, python_version):
         "NODE_BIN": str(stubs / "node"),
     }
     result = subprocess.run(
-        ["bash", str(PROJECT_ROOT / "scripts" / "install-macos-runtime.sh")],
+        ["bash", str(clone / "scripts" / "install-macos-runtime.sh")],
         env=env,
         capture_output=True,
         text=True,

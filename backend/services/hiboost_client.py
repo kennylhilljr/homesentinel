@@ -6,6 +6,7 @@ Authentication uses SHA-256 hashed password + RSA encrypted password.
 The API returns device parameters as hex-encoded OID values.
 """
 
+import threading
 import base64
 import hashlib
 import logging
@@ -16,6 +17,8 @@ from typing import Any, Dict, List, Optional
 import requests
 from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives.serialization import load_der_public_key
+from services.availability import fail_fast_session
+from services.synchronized import synchronized
 
 logger = logging.getLogger(__name__)
 
@@ -99,7 +102,8 @@ class HiBoostClient:
         self.api_url = api_url or env_api_url
         self.timeout = 15
 
-        self._session = requests.Session()
+        self._session = fail_fast_session()
+        self._lock = threading.RLock()
         self._token: Optional[str] = None
         self._token_expires_at: Optional[datetime] = None
         self._user_id: Optional[str] = None
@@ -146,6 +150,7 @@ class HiBoostClient:
             headers["Authorization"] = self._token
         return headers
 
+    @synchronized("_lock")
     def authenticate(self) -> str:
         """Login and return auth token."""
         if not self.account or not self.password:
@@ -198,6 +203,7 @@ class HiBoostClient:
             return self.authenticate()
         return self._token
 
+    @synchronized("_lock")
     def _get(self, path: str, params: Optional[Dict] = None) -> Any:
         """GET request to the HiBoost API. Retries once on 401."""
         self._get_token()
@@ -233,6 +239,7 @@ class HiBoostClient:
                 raise HiBoostAPIError(f"API error: {data.get('msg')} (code {data.get('code')})")
             return data.get("data")
 
+    @synchronized("_lock")
     def _post(self, path: str, data: Any = None, json_body: Any = None) -> Any:
         """POST request to the HiBoost API."""
         self._get_token()
@@ -285,6 +292,7 @@ class HiBoostClient:
             params["slaveId"] = slave_id
         return self._get(f"/app/me/devices/{device_id}/params", params=params)
 
+    @synchronized("_lock")
     def update_device_params(
         self, device_id: str, param_updates: List[Dict[str, str]], slave_id: str = ""
     ) -> Any:

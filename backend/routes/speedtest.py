@@ -53,7 +53,7 @@ async def run_speedtest() -> Dict[str, Any]:
 
 
 @router.get("/latest")
-async def get_latest_speedtest() -> Dict[str, Any]:
+def get_latest_speedtest() -> Dict[str, Any]:
     """Get the most recent speed test result with % change from previous."""
     if speedtest_service is None:
         raise HTTPException(status_code=500, detail="Speed test service not initialized")
@@ -62,7 +62,7 @@ async def get_latest_speedtest() -> Dict[str, Any]:
 
 
 @router.get("/history")
-async def get_speedtest_history(hours: int = 24) -> Dict[str, Any]:
+def get_speedtest_history(hours: int = 24) -> Dict[str, Any]:
     """Get speed test history for the last N hours (default 24).
 
     Returns time-series data suitable for charting.
@@ -82,7 +82,7 @@ async def get_speedtest_history(hours: int = 24) -> Dict[str, Any]:
 
 
 @router.get("/hourly-averages")
-async def get_hourly_averages(days: int = 7) -> Dict[str, Any]:
+def get_hourly_averages(days: int = 7) -> Dict[str, Any]:
     """Get average speeds by hour of day over the last N days.
 
     Used for identifying peak/off-peak patterns.
@@ -97,7 +97,7 @@ async def get_hourly_averages(days: int = 7) -> Dict[str, Any]:
 
 
 @router.get("/insights")
-async def get_speed_insights() -> Dict[str, Any]:
+def get_speed_insights() -> Dict[str, Any]:
     """Get AI-generated insights about speed test patterns."""
     if speedtest_service is None:
         raise HTTPException(status_code=500, detail="Speed test service not initialized")
@@ -125,7 +125,7 @@ async def generate_insights() -> Dict[str, Any]:
 
 
 @router.get("/scheduler/status")
-async def get_scheduler_status() -> Dict[str, Any]:
+def get_scheduler_status() -> Dict[str, Any]:
     """Get the speed test scheduler status."""
     if speedtest_scheduler is None:
         return {"is_running": False, "error": "Scheduler not initialized"}
@@ -134,7 +134,7 @@ async def get_scheduler_status() -> Dict[str, Any]:
 
 
 @router.post("/scheduler/interval")
-async def set_scheduler_interval(interval: int) -> Dict[str, Any]:
+def set_scheduler_interval(interval: int) -> Dict[str, Any]:
     """Update the speed test scheduler interval (in seconds, minimum 60)."""
     if speedtest_scheduler is None:
         raise HTTPException(status_code=500, detail="Scheduler not initialized")

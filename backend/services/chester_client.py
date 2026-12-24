@@ -6,6 +6,7 @@ Password is base64-encoded before sending.
 Authentication returns a session ID (sid) used in subsequent requests.
 """
 
+import threading
 import base64
 import logging
 import os
@@ -15,6 +16,9 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, Optional
 
 import requests
+from services import availability
+from services.availability import fail_fast_session
+from services.synchronized import synchronized
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +72,8 @@ class ChesterClient:
         self.verify_ssl = verify_ssl
         self.timeout = timeout
 
-        self._session = requests.Session()
+        self._session = fail_fast_session()
+        self._lock = threading.RLock()
         self._session_id: Optional[str] = None
         self._session_expires_at: Optional[datetime] = None
         self._request_id: int = 0
@@ -105,6 +110,7 @@ class ChesterClient:
         self._request_id += 1
         return self._request_id
 
+    @synchronized("_lock")
     def authenticate(self) -> str:
         if not self.username or not self.password:
             raise ChesterAuthError("Missing Chester credentials")
@@ -160,6 +166,7 @@ class ChesterClient:
             return self.authenticate()
         return self._session_id  # type: ignore[return-value]
 
+    @synchronized("_lock")
     def api_call(self, module: str, api: str, param: Optional[Dict[str, Any]] = None) -> Any:
         sid = self._get_session_id()
         payload: Dict[str, Any] = {
@@ -663,18 +670,29 @@ class ChesterClient:
         except ImportError as e:
             raise ChesterAPIError("paramiko not installed, cannot run SSH commands") from e
 
+        breaker = availability.breaker_for(f"ssh://{ssh_host}:{ssh_port}")
+        try:
+            breaker.check()
+        except availability.DeviceUnavailableError as e:
+            raise ChesterAPIError(str(e)) from e
+
         client = paramiko.SSHClient()
         client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         try:
-            client.connect(
-                hostname=ssh_host,
-                port=ssh_port,
-                username=ssh_user,
-                password=ssh_password,
-                timeout=self.timeout,
-                allow_agent=False,
-                look_for_keys=False,
-            )
+            try:
+                client.connect(
+                    hostname=ssh_host,
+                    port=ssh_port,
+                    username=ssh_user,
+                    password=ssh_password,
+                    timeout=min(self.timeout, availability.SSH_CONNECT_TIMEOUT),
+                    allow_agent=False,
+                    look_for_keys=False,
+                )
+            except OSError:
+                breaker.record_failure()
+                raise
+            breaker.record_success()
             _, stdout, _ = client.exec_command(command, timeout=timeout or max(self.timeout, 30))
             output = stdout.read().decode("utf-8", errors="replace")
             exit_code = stdout.channel.recv_exit_status()
