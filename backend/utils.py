@@ -1,6 +1,6 @@
 """
 Shared utility functions for HomeSentinel backend.
-# 2026-03-12: Extracted from routes/settings.py, routes/alarm_com.py, routes/alexa.py
+# 2026-03-12: Extracted from routes/settings.py, routes/alarm_com.py
 # 2026-03-12: Added credential encryption at rest (Fernet symmetric encryption)
 """
 

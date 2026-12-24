@@ -1,13 +1,14 @@
 """
 Settings API Routes
-Endpoints for managing Deco/Alexa/Chester/HiBoost credentials
+Endpoints for managing Deco/Chester/HiBoost credentials
 """
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Optional, Dict, Any
 import logging
 import os
+from routes.hiboost import require_hiboost_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -436,7 +437,7 @@ def load_hiboost_credentials_on_startup():
         logger.warning(f"Failed to load HiBoost credentials: {e}")
 
 
-@router.post("/hiboost/credentials")
+@router.post("/hiboost/credentials", dependencies=[Depends(require_hiboost_enabled)])
 async def save_hiboost_credentials(creds: HiBoostCredentials) -> Dict[str, Any]:
     """Save HiBoost Signal Supervisor credentials."""
     if hiboost_client is None:
@@ -451,7 +452,7 @@ async def save_hiboost_credentials(creds: HiBoostCredentials) -> Dict[str, Any]:
     return {"success": True, "message": "HiBoost credentials saved"}
 
 
-@router.get("/hiboost/status")
+@router.get("/hiboost/status", dependencies=[Depends(require_hiboost_enabled)])
 async def get_hiboost_settings_status() -> Dict[str, Any]:
     """Get HiBoost connection status (without exposing password)."""
     if hiboost_client is None:
@@ -465,7 +466,7 @@ async def get_hiboost_settings_status() -> Dict[str, Any]:
     }
 
 
-@router.post("/hiboost/test")
+@router.post("/hiboost/test", dependencies=[Depends(require_hiboost_enabled)])
 async def test_hiboost_connection(creds: HiBoostCredentials) -> Dict[str, Any]:
     """Test HiBoost Signal Supervisor connection with provided credentials."""
     from services.hiboost_client import HiBoostClient

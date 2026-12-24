@@ -6,27 +6,12 @@ Alarm.com API Routes for HomeSentinel
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import Optional, Dict, Any
-import hmac
 import logging
 import os
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/alarm-com", tags=["alarm-com"])
-
-SECURITY_PIN = os.getenv("SECURITY_PIN", "")
-PIN_REQUIRED_PARTITION_COMMANDS = {"arm_away", "arm_stay", "disarm"}
-PIN_REQUIRED_LOCK_COMMANDS = {"unlock"}
-
-
-def _verify_security_pin(pin: Optional[str]) -> None:
-    if not SECURITY_PIN:
-        raise HTTPException(
-            status_code=503,
-            detail="SECURITY_PIN env var must be set to permit arm/disarm/unlock commands",
-        )
-    if not pin or not hmac.compare_digest(pin, SECURITY_PIN):
-        raise HTTPException(status_code=401, detail="Invalid or missing PIN")
 
 # Global references (injected from main.py)
 alarm_com_client = None
@@ -46,16 +31,6 @@ class OtpRequest(BaseModel):
 class OtpSubmit(BaseModel):
     code: str
     method: str = "app"  # "app", "email", "sms"
-
-
-class PartitionCommand(BaseModel):
-    command: str  # arm_away, arm_stay, disarm
-    pin: Optional[str] = None  # Required for all partition commands
-
-
-class LockCommand(BaseModel):
-    command: str  # lock, unlock
-    pin: Optional[str] = None  # Required for unlock
 
 
 def set_alarm_com_client(client):
@@ -250,31 +225,6 @@ async def get_partitions() -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.post("/partitions/{partition_id}/command")
-async def send_partition_command(partition_id: str, body: PartitionCommand) -> Dict[str, Any]:
-    """Arm/disarm a partition."""
-    if alarm_com_client is None:
-        raise HTTPException(status_code=500, detail="Alarm.com client not initialized")
-
-    cmd_map = {
-        "arm_away": alarm_com_client.arm_away,
-        "arm_stay": alarm_com_client.arm_stay,
-        "disarm": alarm_com_client.disarm,
-    }
-    handler = cmd_map.get(body.command)
-    if not handler:
-        raise HTTPException(status_code=400, detail=f"Unknown command: {body.command}")
-
-    if body.command in PIN_REQUIRED_PARTITION_COMMANDS:
-        _verify_security_pin(body.pin)
-
-    try:
-        result = await handler(partition_id)
-        return result
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
 @router.get("/sensors")
 async def get_sensors() -> Dict[str, Any]:
     """Get all sensors."""
@@ -295,27 +245,6 @@ async def get_locks() -> Dict[str, Any]:
     try:
         locks = await alarm_com_client.get_locks()
         return {"locks": locks, "total": len(locks)}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.post("/locks/{lock_id}/command")
-async def send_lock_command(lock_id: str, body: LockCommand) -> Dict[str, Any]:
-    """Lock/unlock a smart lock."""
-    if alarm_com_client is None:
-        raise HTTPException(status_code=500, detail="Alarm.com client not initialized")
-
-    cmd_map = {"lock": alarm_com_client.lock, "unlock": alarm_com_client.unlock}
-    handler = cmd_map.get(body.command)
-    if not handler:
-        raise HTTPException(status_code=400, detail=f"Unknown command: {body.command}")
-
-    if body.command in PIN_REQUIRED_LOCK_COMMANDS:
-        _verify_security_pin(body.pin)
-
-    try:
-        result = await handler(lock_id)
-        return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 

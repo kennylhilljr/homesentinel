@@ -4,7 +4,7 @@ HomeSentinel Backend - FastAPI Application
 Main entry point for the backend server
 """
 
-from fastapi import FastAPI, HTTPException, Request, Query
+from fastapi import Depends, FastAPI, HTTPException, Request, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
@@ -32,9 +32,7 @@ from services.deco_client import DecoClient
 from services.correlation_service import CorrelationService
 from routes import deco as deco_routes
 from routes import settings as settings_routes
-from routes import alexa as alexa_routes
 from routes import chester as chester_routes
-from routes import oauth as oauth_routes
 from routes import alarm_com as alarm_com_routes
 from routes import speedtest as speedtest_routes
 from routes import digest as digest_routes
@@ -48,8 +46,6 @@ from services.speedtest_service import SpeedTestService
 from services.speedtest_scheduler import SpeedTestScheduler
 from services.digest_service import DigestService
 from services.health_service import NetworkHealthService
-from services.alexa_client import AlexaClient
-from services.alexa_service import AlexaService
 from services.chester_client import ChesterClient
 from services.chester_network import ChesterNetworkSource
 from services.chester_service import ChesterService
@@ -104,16 +100,16 @@ elif (_FRONTEND_BUILD / "assets").is_dir():
 # Include routes
 app.include_router(deco_routes.router)
 app.include_router(settings_routes.router)
-app.include_router(alexa_routes.router)
 app.include_router(chester_routes.router)
-app.include_router(oauth_routes.router)
 app.include_router(alarm_com_routes.router)
 app.include_router(speedtest_routes.router)
 app.include_router(digest_routes.router)
 app.include_router(health_routes.router)
 app.include_router(sse_routes.router)  # 2026-03-12: SSE push-based device updates
 app.include_router(events_routes.router)  # Event and alert API endpoints
-app.include_router(hiboost_routes.router)
+app.include_router(
+    hiboost_routes.router, dependencies=[Depends(hiboost_routes.require_hiboost_enabled)]
+)
 app.include_router(local_services_routes.router)
 
 # Pydantic models
@@ -166,8 +162,6 @@ deco_service = None
 deco_client = None
 correlation_service = None
 device_repo = None
-alexa_client_instance = None
-alexa_service_instance = None
 chester_client = None
 chester_service = None
 alarm_com_client_instance = None
@@ -177,7 +171,6 @@ hiboost_scheduler = None
 speedtest_service = None
 speedtest_scheduler = None
 retention_scheduler = None  # 2026-03-14: Retention cleanup scheduler
-oauth_cleanup_task = None  # Background sweep for expired OAuth codes/tokens
 local_service_monitor = None
 local_service_monitor_task = None
 
@@ -198,7 +191,7 @@ async def _sample_local_services():
 @app.on_event("startup")
 async def startup_event():
     """Initialize database and services on startup"""
-    global db, device_service, search_service, event_service, polling_manager, group_repo, member_repo, event_repo, alert_repo, oui_service, deco_service, deco_client, correlation_service, device_repo, alexa_client_instance, alexa_service_instance, chester_client, chester_service, alarm_com_client_instance, hiboost_client_instance, hiboost_service_instance, hiboost_scheduler, speedtest_service, speedtest_scheduler, retention_scheduler, local_service_monitor, local_service_monitor_task
+    global db, device_service, search_service, event_service, polling_manager, group_repo, member_repo, event_repo, alert_repo, oui_service, deco_service, deco_client, correlation_service, device_repo, chester_client, chester_service, alarm_com_client_instance, hiboost_client_instance, hiboost_service_instance, hiboost_scheduler, speedtest_service, speedtest_scheduler, retention_scheduler, local_service_monitor, local_service_monitor_task
 
     logger.info("Starting HomeSentinel Backend...")
 
@@ -293,7 +286,7 @@ async def startup_event():
     # Initialize correlation service
     try:
         device_repo = NetworkDeviceRepository(db)
-        correlation_service = CorrelationService(deco_service, device_repo)
+        correlation_service = CorrelationService(deco_service, device_repo, db=db)
         deco_routes.set_correlation_service(correlation_service)
         # 2026-03-10: Now that device_repo exists, wire it into deco_service for status sync
         if deco_service:
@@ -303,28 +296,6 @@ async def startup_event():
         logger.info("Correlation service initialized and routes configured")
     except Exception as e:
         logger.warning(f"Failed to initialize correlation service: {e}")
-
-    # Initialize Alexa client and service
-    try:
-        alexa_client_instance = AlexaClient()
-        alexa_service_instance = AlexaService(alexa_client_instance, db)
-        alexa_routes.set_alexa_client(alexa_client_instance)
-        alexa_routes.set_alexa_service(alexa_service_instance)
-        alexa_routes.set_db(db)
-        alexa_routes.set_deco_service(deco_service)
-        alexa_routes.set_deco_client(deco_client)
-        alexa_routes.set_chester_service(chester_service)
-        alexa_routes.set_chester_client(chester_client)
-        alexa_routes.load_alexa_credentials_on_startup()
-        logger.info("Alexa service initialized and routes configured")
-
-        # Update correlation service with Alexa integration
-        if correlation_service:
-            correlation_service.alexa_service = alexa_service_instance
-            correlation_service.db = db
-            logger.info("Correlation service updated with Alexa integration")
-    except Exception as e:
-        logger.warning(f"Failed to initialize Alexa service: {e}")
 
     # Initialize Alarm.com client
     try:
@@ -337,22 +308,25 @@ async def startup_event():
         logger.warning(f"Failed to initialize Alarm.com client: {e}")
 
     # Initialize HiBoost Signal Booster client and service
-    try:
-        from services.hiboost_client import HiBoostClient
-        from services.hiboost_service import HiBoostService
-        from services.hiboost_scheduler import HiBoostScheduler
-        hiboost_client_instance = HiBoostClient()
-        hiboost_service_instance = HiBoostService(hiboost_client_instance)
-        hiboost_routes.set_hiboost_client(hiboost_client_instance)
-        hiboost_routes.set_hiboost_service(hiboost_service_instance)
-        hiboost_routes.set_db(db)
-        settings_routes.set_hiboost_client(hiboost_client_instance)
-        settings_routes.load_hiboost_credentials_on_startup()
-        hiboost_interval = int(os.getenv("HIBOOST_POLL_INTERVAL", "300"))
-        hiboost_scheduler = HiBoostScheduler(hiboost_service_instance, db, hiboost_interval)
-        logger.info(f"HiBoost service initialized (poll interval: {hiboost_interval}s)")
-    except Exception as e:
-        logger.warning(f"Failed to initialize HiBoost service: {e}")
+    if not hiboost_routes.hiboost_enabled():
+        logger.info("HiBoost is turned off (HIBOOST_ENABLED)")
+    else:
+        try:
+            from services.hiboost_client import HiBoostClient
+            from services.hiboost_service import HiBoostService
+            from services.hiboost_scheduler import HiBoostScheduler
+            hiboost_client_instance = HiBoostClient()
+            hiboost_service_instance = HiBoostService(hiboost_client_instance)
+            hiboost_routes.set_hiboost_client(hiboost_client_instance)
+            hiboost_routes.set_hiboost_service(hiboost_service_instance)
+            hiboost_routes.set_db(db)
+            settings_routes.set_hiboost_client(hiboost_client_instance)
+            settings_routes.load_hiboost_credentials_on_startup()
+            hiboost_interval = int(os.getenv("HIBOOST_POLL_INTERVAL", "300"))
+            hiboost_scheduler = HiBoostScheduler(hiboost_service_instance, db, hiboost_interval)
+            logger.info(f"HiBoost service initialized (poll interval: {hiboost_interval}s)")
+        except Exception as e:
+            logger.warning(f"Failed to initialize HiBoost service: {e}")
 
     # 2026-03-11: Initialize speed test service and 30-min scheduler
     try:
@@ -424,10 +398,6 @@ async def startup_event():
     except Exception as e:
         logger.error(f"Failed to start retention scheduler: {e}")
 
-    # Start OAuth in-memory store expiry sweep
-    global oauth_cleanup_task
-    oauth_cleanup_task = oauth_routes.start_oauth_cleanup_task()
-
 
 @app.on_event("shutdown")
 async def shutdown_event():
@@ -439,14 +409,6 @@ async def shutdown_event():
         local_service_monitor_task.cancel()
         try:
             await local_service_monitor_task
-        except asyncio.CancelledError:
-            pass
-
-    # Cancel OAuth cleanup background task
-    if oauth_cleanup_task and not oauth_cleanup_task.done():
-        oauth_cleanup_task.cancel()
-        try:
-            await oauth_cleanup_task
         except asyncio.CancelledError:
             pass
 
@@ -474,11 +436,6 @@ async def shutdown_event():
     if chester_client:
         chester_client.close()
         logger.info("Chester client closed")
-
-    # Close Alexa client
-    if alexa_client_instance:
-        alexa_client_instance.close()
-        logger.info("Alexa client closed")
 
     # Close Alarm.com client
     if alarm_com_client_instance:
@@ -638,7 +595,9 @@ async def get_polling_config():
     return {
         "interval": config.get('polling_interval_seconds', 60),
         "last_scan": config.get('last_scan_timestamp'),
-        "polling_status": status
+        "polling_status": status,
+        # The dashboard hides its HiBoost screens when this is false.
+        "hiboost_enabled": hiboost_routes.hiboost_enabled(),
     }
 
 

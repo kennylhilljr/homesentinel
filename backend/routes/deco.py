@@ -5,7 +5,6 @@ Endpoints for Deco node management and monitoring
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
-from pydantic import BaseModel
 from typing import Dict, Any, Optional
 import asyncio
 import logging
@@ -51,12 +50,6 @@ def _remap_role(role: str) -> str:
     if role == "slave":
         return "secondary"
     return role
-
-
-# Request models
-class AlexaNameSyncRequest(BaseModel):
-    """Request model for syncing names from Alexa links."""
-    overwrite_existing: bool = False
 
 
 def set_deco_service(service):
@@ -465,27 +458,6 @@ async def get_merged_deco_clients() -> Dict[str, Any]:
         if "401" in str(e) or "Unauthorized" in str(e):
             raise HTTPException(status_code=401, detail="Not authenticated with Deco API")
         raise HTTPException(status_code=500, detail=f"Failed to get merged clients: {str(e)}")
-
-
-@router.post("/sync-names-from-alexa")
-async def sync_deco_names_from_alexa(req: AlexaNameSyncRequest) -> Dict[str, Any]:
-    """
-    Sync linked Alexa device names into network device friendly names.
-
-    This updates HomeSentinel's network device records so Deco views can display
-    names aligned with Alexa naming.
-    """
-    if correlation_service is None:
-        raise HTTPException(status_code=500, detail="Correlation service not initialized")
-
-    try:
-        result = correlation_service.sync_network_friendly_names_from_alexa(
-            overwrite_existing=req.overwrite_existing
-        )
-        return result
-    except Exception as e:
-        logger.error(f"Failed to sync names from Alexa: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to sync names: {str(e)}")
 
 
 @router.get("/wifi-config")

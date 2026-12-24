@@ -1,4 +1,4 @@
-// 2026-03-10: Alarm.com integration page — partitions, sensors, locks, cameras
+// 2026-03-10: Alarm.com integration page — partitions, sensors, locks, cameras (read only)
 import React, { useState, useEffect, useCallback } from 'react';
 import { buildUrl } from '../utils/apiConfig';
 import './AlarmComPage.css';
@@ -8,20 +8,12 @@ function AlarmComPage() {
   const [devices, setDevices] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [actionLoading, setActionLoading] = useState({});
   const [loginLoading, setLoginLoading] = useState(false);
   const [otpRequired, setOtpRequired] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [creds, setCreds] = useState({ username: '', password: '', two_factor_cookie: '' });
   const [showCredForm, setShowCredForm] = useState(false);
   const [activeTab, setActiveTab] = useState('partitions');
-  // 2026-03-11: Inline banner notification (replaces alert() popups)
-  const [banner, setBanner] = useState(null);
-  const showBanner = (message, type = 'info') => {
-    setBanner({ message, type });
-    setTimeout(() => setBanner(null), type === 'error' ? 6000 : 4000);
-  };
-
   const fetchStatus = useCallback(async () => {
     try {
       const resp = await fetch(buildUrl('/alarm-com/status'));
@@ -129,51 +121,6 @@ function AlarmComPage() {
       }
     } catch (err) {
       setError(err.message);
-    }
-  };
-
-  const sendPartitionCommand = async (partitionId, command) => {
-    const label = command.replace('_', ' ');
-    if (command === 'disarm' && !window.confirm(`Disarm this partition?`)) return;
-
-    setActionLoading(prev => ({ ...prev, [partitionId]: true }));
-    try {
-      const resp = await fetch(buildUrl(`/alarm-com/partitions/${partitionId}/command`), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ command }),
-      });
-      const data = await resp.json();
-      if (!data.success) {
-        showBanner(`${label} failed: ${data.detail || 'Unknown error'}`, 'error');
-      }
-      await fetchDevices();
-    } catch (err) {
-      showBanner(`Error: ${err.message}`, 'error');
-    } finally {
-      setActionLoading(prev => ({ ...prev, [partitionId]: false }));
-    }
-  };
-
-  const sendLockCommand = async (lockId, command) => {
-    if (command === 'unlock' && !window.confirm('Unlock this lock?')) return;
-
-    setActionLoading(prev => ({ ...prev, [lockId]: true }));
-    try {
-      const resp = await fetch(buildUrl(`/alarm-com/locks/${lockId}/command`), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ command }),
-      });
-      const data = await resp.json();
-      if (!data.success) {
-        showBanner(`${command} failed: ${data.detail || 'Unknown error'}`, 'error');
-      }
-      await fetchDevices();
-    } catch (err) {
-      showBanner(`Error: ${err.message}`, 'error');
-    } finally {
-      setActionLoading(prev => ({ ...prev, [lockId]: false }));
     }
   };
 
@@ -298,14 +245,6 @@ function AlarmComPage() {
 
   return (
     <div className="alarm-com-page">
-      <div aria-live="polite" aria-atomic="true" role="status">
-        {banner && (
-          <div className={`app-banner app-banner-${banner.type}`}>
-            {banner.message}
-            <button className="banner-close" onClick={() => setBanner(null)} aria-label="Dismiss notification">&times;</button>
-          </div>
-        )}
-      </div>
       <div className="page-header">
         <h2>Alarm.com</h2>
         <p className="subtitle">
@@ -366,7 +305,6 @@ function AlarmComPage() {
       ) : (
         <div className="device-grid">
           {currentDevices.map(device => {
-            const isBusy = actionLoading[device.id];
             return (
               <div key={device.id} className="device-card">
                 <div className="device-header">
@@ -394,45 +332,6 @@ function AlarmComPage() {
                 {device.mac_address && (
                   <div className="mac-info">MAC: {device.mac_address}</div>
                 )}
-
-                {/* Partition controls */}
-                {device.device_type === 'Partition' && (
-                  <div className="device-controls">
-                    <button
-                      className="ctrl-btn arm-away"
-                      disabled={isBusy}
-                      onClick={() => sendPartitionCommand(device.id, 'arm_away')}
-                    >Arm Away</button>
-                    <button
-                      className="ctrl-btn arm-stay"
-                      disabled={isBusy}
-                      onClick={() => sendPartitionCommand(device.id, 'arm_stay')}
-                    >Arm Stay</button>
-                    <button
-                      className="ctrl-btn disarm"
-                      disabled={isBusy}
-                      onClick={() => sendPartitionCommand(device.id, 'disarm')}
-                    >Disarm</button>
-                  </div>
-                )}
-
-                {/* Lock controls */}
-                {device.device_type === 'Lock' && (
-                  <div className="device-controls">
-                    <button
-                      className="ctrl-btn lock"
-                      disabled={isBusy}
-                      onClick={() => sendLockCommand(device.id, 'lock')}
-                    >Lock</button>
-                    <button
-                      className="ctrl-btn unlock"
-                      disabled={isBusy}
-                      onClick={() => sendLockCommand(device.id, 'unlock')}
-                    >Unlock</button>
-                  </div>
-                )}
-
-                {isBusy && <div className="action-spinner" />}
               </div>
             );
           })}

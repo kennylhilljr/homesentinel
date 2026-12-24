@@ -6,7 +6,7 @@
 ![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
 
-HomeSentinel is a self-hosted dashboard for one home network. It finds the devices on your LAN with ARP scans, then adds what your other gear knows about them: TP-Link Deco mesh nodes, a Chester 5G cellular router, Amazon Alexa devices, a HiBoost signal booster and an Alarm.com security system. Everything shows up in one React dashboard that updates live over Server-Sent Events (SSE).
+HomeSentinel is a self-hosted dashboard for one home network. It finds the devices on your LAN with ARP scans, then adds what your other gear knows about them: TP-Link Deco mesh nodes, a Chester 5G cellular router, a HiBoost signal booster and an Alarm.com security system. Everything shows up in one React dashboard that updates live over Server-Sent Events (SSE).
 
 It is built for a single household or home lab, run by the person who owns the network. It is a personal project, not a hosted service.
 
@@ -23,9 +23,8 @@ It is built for a single household or home lab, run by the person who owns the n
 | Device discovery | ARP scan of `NETWORK_SUBNET`, merged with the Deco client list, vendor lookup from the IEEE OUI database, device events and alerts |
 | TP-Link Deco | Mesh node list, topology graph, per-node clients, WiFi band info, node reboot |
 | Chester 5G router | Cellular signal metrics (RSRP, RSRQ, SINR), WAN status, scheduled speed tests over SSH |
-| Alexa | Device inventory and control through an AWS Lambda Smart Home skill (`lambda/`) |
-| HiBoost | RF parameters polled on an interval, with history charts |
-| Alarm.com | Partition status, sensors, locks, 2FA with a persisted cookie |
+| HiBoost | RF parameters polled on an interval, with history charts. On by default; `HIBOOST_ENABLED=false` turns it off |
+| Alarm.com | Read-only partition status, sensors and locks, 2FA with a persisted cookie |
 | Network health | Daily digest, composite health score, local service monitor (uses `lsof`) |
 
 ## Architecture
@@ -37,23 +36,17 @@ graph TB
     end
 
     subgraph Backend["FastAPI backend (HTTPS :8443)"]
-        API["REST API<br/>13 route modules"]
+        API["REST API<br/>11 route modules"]
         SSE["SSE push<br/>Real-time events"]
         Scheduler["Background schedulers<br/>Polling, speed test, HiBoost, retention"]
-        DB[("SQLite<br/>WAL mode<br/>18 migrations")]
+        DB[("SQLite<br/>WAL mode<br/>19 migrations")]
     end
 
     subgraph Integrations["Device integrations"]
         Deco["TP-Link Deco"]
         Chester["Chester 5G"]
-        Alexa["Amazon Alexa"]
         HiBoost["HiBoost"]
         AlarmCom["Alarm.com"]
-    end
-
-    subgraph Cloud["Cloud"]
-        Lambda["AWS Lambda<br/>Alexa skill v3"]
-        LWA["Login with Amazon<br/>OAuth 2.0"]
     end
 
     FE -->|REST| API
@@ -62,11 +55,8 @@ graph TB
     Scheduler --> DB
     API --> Deco
     API --> Chester
-    API --> Alexa
     API --> HiBoost
     API --> AlarmCom
-    Lambda -->|HTTPS| API
-    Lambda --> LWA
 ```
 
 Each scan cycle works like this:
@@ -92,7 +82,7 @@ sequenceDiagram
 
 Credentials that you enter in the Settings page are encrypted at rest with a Fernet key (`CREDENTIAL_KEY`, generated on first run if you do not set it).
 
-The database holds these tables, created by `backend/migrations/`: `network_devices`, `device_events`, `device_alerts`, `device_groups`, `device_group_members`, `app_settings`, `polling_config`, `speed_tests`, `speed_insights`, `hiboost_history`, `alexa_devices`, `alexa_device_links`, `alarm_com_devices`, `local_service_samples` and `local_service_events`.
+The database holds these tables, created by `backend/migrations/`: `network_devices`, `device_events`, `device_alerts`, `device_groups`, `device_group_members`, `app_settings`, `polling_config`, `speed_tests`, `speed_insights`, `hiboost_history`, `alexa_devices`, `alexa_device_links`, `alarm_com_devices`, `local_service_samples` and `local_service_events`. The two `alexa_` tables are left from a removed integration; nothing reads them.
 
 ## Requirements
 
@@ -163,7 +153,7 @@ docker compose down
 
 ### Bind address and API key
 
-A direct run binds to `127.0.0.1` and needs no API key. To expose the backend to your LAN, ZeroTier or the Alexa Lambda, set `HOMESENTINEL_HOST` (for example `0.0.0.0`) together with `HOMESENTINEL_API_KEY`, and generate certificates with `scripts/gen-cert.sh`. On a non-loopback bind the backend refuses to start without an API key, and it does not fall back to plain HTTP when certificates are missing. `HOMESENTINEL_ALLOW_INSECURE_BIND=1` overrides both checks. Use it only on isolated test networks.
+A direct run binds to `127.0.0.1` and needs no API key. To expose the backend to your LAN or ZeroTier, set `HOMESENTINEL_HOST` (for example `0.0.0.0`) together with `HOMESENTINEL_API_KEY`, and generate certificates with `scripts/gen-cert.sh`. On a non-loopback bind the backend refuses to start without an API key, and it does not fall back to plain HTTP when certificates are missing. `HOMESENTINEL_ALLOW_INSECURE_BIND=1` overrides both checks. Use it only on isolated test networks.
 
 With an API key set, the dashboard asks for it the first time an `/api` call returns 401 and keeps it in that browser's `localStorage`. The SSE stream opens with a single-use token (valid 60 seconds) from `POST /api/sse/token`, so the key never appears in a URL. At startup the backend logs its effective modes, never the key.
 
@@ -171,7 +161,7 @@ The Vite dev server serves plain HTTP and listens on `127.0.0.1` only. A non-loo
 
 ### macOS background service
 
-`scripts/install-macos-runtime.sh` installs a launchd runtime under `~/Library/Application Support/HomeSentinel`. `./homesentinel-ctl.sh [status|start|stop|restart]` controls the two launchd services (`com.homesentinel.backend` and `com.homesentinel.frontend`). `scripts/rollback-macos-runtime.sh` reverses an install.
+`scripts/install-macos-runtime.sh` installs a launchd runtime under `~/Library/Application Support/HomeSentinel`. `./homesentinel-ctl.sh [status|start|stop|restart]` controls the two launchd services (`com.homesentinel.backend` and `com.homesentinel.frontend`). `scripts/rollback-macos-runtime.sh` reverses an install. The installer does not copy `HIBOOST_ENABLED` into the service, so to turn HiBoost off there, add it under `EnvironmentVariables` in the backend's launchd plist and reload the service. A reinstall rewrites that file.
 
 ## Configuration
 
@@ -187,11 +177,10 @@ The backend reads settings from its process environment. Nothing loads `.env` fo
 | `HOMESENTINEL_PROXY_TARGET` | `https://localhost:8443` | Backend URL the dev server proxies `/api` to |
 | `CORS_ORIGINS` | `localhost:2026,localhost:8443` | Allowed origins, comma separated |
 | `CREDENTIAL_KEY` | generated | Fernet key for credentials at rest |
-| `OAUTH_CLIENT_SECRET` | required for Alexa | If unset, `/oauth/authorize` and `/oauth/token` refuse every request |
-| `OAUTH_REDIRECT_URI_ALLOWLIST` | required for Alexa | Allowed `redirect_uri` prefixes. If unset, account linking is off |
 | `NETWORK_SUBNET` | `192.168.12.0/24` | Subnet for ARP scanning |
 | `POLLING_INTERVAL_SECONDS` | `60` | Device scan interval |
 | `SPEEDTEST_INTERVAL_SECONDS` | `1800` | Speed test interval |
+| `HIBOOST_ENABLED` | on | `false`, `0`, `no` or `off` removes HiBoost: its screens, API routes, scheduler and polling. Read by the backend; restart it after a change |
 | `HIBOOST_POLL_INTERVAL` | `300` | HiBoost polling interval in seconds |
 | `RETENTION_DAYS` | `90` | How long events and alerts are kept |
 | `RETENTION_CLEANUP_HOUR` | `2` | Hour of day (0 to 23) for cleanup |
@@ -201,12 +190,11 @@ The backend reads settings from its process environment. Nothing loads `.env` fo
 Integration variables (names only):
 
 - Deco: `DECO_USERNAME`, `DECO_PASSWORD`, `DECO_MODE` (`cloud` or `local`), `DECO_LOCAL_ENDPOINT`
-- Alexa: `ALEXA_CLIENT_ID`, `ALEXA_CLIENT_SECRET`
 - Chester HTTP API: `CHESTER_HOST`, `CHESTER_PORT`, `CHESTER_USERNAME`, `CHESTER_PASSWORD`, `CHESTER_USE_HTTPS`, `CHESTER_VERIFY_SSL`
 - Alarm.com: `ALARM_COM_USERNAME`, `ALARM_COM_PASSWORD`
 - HiBoost: set credentials in the Settings page; `HIBOOST_ACCOUNT`, `HIBOOST_PASSWORD` and `HIBOOST_API_URL` also exist
 
-Other variables the code reads: `HOME_GATEWAY_IP`, `HOME_LATENCY_MS`, `LOCAL_SERVICE_POLL_INTERVAL_SECONDS`, `HOMESENTINEL_SERVICE_CONTROLS_ENABLED`, `ALARM_COM_2FA_COOKIE`, `SECURITY_PIN`. Their exact behaviour is not documented here.
+Other variables the code reads: `HOME_GATEWAY_IP`, `HOME_LATENCY_MS`, `LOCAL_SERVICE_POLL_INTERVAL_SECONDS`, `HOMESENTINEL_SERVICE_CONTROLS_ENABLED`, `ALARM_COM_2FA_COOKIE`. Their exact behaviour is not documented here.
 
 ### Chester SSH for speed tests
 
@@ -228,10 +216,6 @@ The script creates `~/.ssh/homesentinel_chester`, installs the public key on the
 | `CHESTER_SSH_KNOWN_HOSTS` | `~/.ssh/homesentinel_known_hosts` | Pinned host key store |
 | `CHESTER_SSH_PASSWORD` | Chester admin password | Fallback auth only |
 
-### Alexa
-
-The Lambda in `lambda/lambda_function.py` implements the Alexa Smart Home Skill v3 API. The backend endpoints it calls (`/api/alexa/lambda/discover`, `/state/{id}`, `/command`) need `Authorization: Bearer <token>` from `/oauth/token`, in addition to `X-API-Key`. Issued tokens live in memory, so a backend restart means relinking the skill in the Alexa app.
-
 ## Project layout
 
 ```
@@ -241,18 +225,17 @@ homesentinel/
 │   ├── db.py               SQLite connection, WAL mode, migrations
 │   ├── startup_policy.py   Bind address and TLS startup checks
 │   ├── utils.py            MAC normalization, Fernet credential encryption
-│   ├── routes/             13 route modules (deco, chester, alexa, hiboost,
-│   │                       alarm_com, speedtest, settings, events, sse, digest,
-│   │                       health, oauth, local_services)
-│   ├── services/           24 modules: device scanner, one client and service
+│   ├── routes/             11 route modules (deco, chester, hiboost, alarm_com,
+│   │                       speedtest, settings, events, sse, digest,
+│   │                       health, local_services)
+│   ├── services/           22 modules: device scanner, one client and service
 │   │                       per integration, schedulers, OUI lookup, correlation
 │   ├── middleware/auth.py  API key middleware
-│   ├── migrations/         18 numbered SQL files
+│   ├── migrations/         19 numbered SQL files
 │   └── tests/              pytest suite (backend/pytest.ini)
 ├── frontend/
-│   ├── src/                App.jsx, hooks, 21 components, 11 pages
+│   ├── src/                App.jsx, hooks, 20 components, 8 pages
 │   └── vite.config.js      Port 2026, proxies /api to the backend
-├── lambda/                 Alexa Smart Home skill (AWS Lambda)
 ├── scripts/                gen-cert, build-deploy, Chester SSH setup, macOS runtime
 ├── tests/                  Playwright spec and shell integration scripts
 ├── docker-compose.yml      Backend and frontend containers
@@ -264,7 +247,7 @@ homesentinel/
 
 ## API overview
 
-All routes sit under `/api` except OAuth (`/oauth`). With an API key set, send it as `X-API-Key`.
+All routes sit under `/api`. With an API key set, send it as `X-API-Key`.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
@@ -277,7 +260,6 @@ All routes sit under `/api` except OAuth (`/oauth`). With an API key set, send i
 | `GET` | `/api/deco/nodes` | Deco nodes |
 | `GET` | `/api/deco/topology` | Mesh topology |
 | `GET` | `/api/chester/status` | Chester router status |
-| `GET` | `/api/alexa/devices` | Alexa devices |
 | `GET` | `/api/hiboost/status` | HiBoost RF data |
 | `GET` | `/api/alarm-com/status` | Alarm.com status |
 | `GET` | `/api/digest/daily` | Daily digest |
@@ -307,7 +289,6 @@ CI also runs `flake8 . --select=E9,F` and `pip-audit` on the backend, and `npm a
 - Deco login fails: check the credentials in the Tether app, and use `DECO_MODE=cloud` unless you reach the router's local interface.
 - Speed tests do not run: confirm the router has the Ookla CLI (firmware 2.4.0 or newer) and re-run `./scripts/setup-chester-ssh-key.sh`. Some Chester firmware clears `/etc/dropbear/authorized_keys` on reboot. "Chester host key changed" means the pinned key no longer matches. Delete `~/.ssh/homesentinel_known_hosts` only if you reflashed the router. Otherwise find out why first.
 - "Database locked": look for stray `python main.py` processes. The backend serializes writes with a thread lock.
-- Alexa cannot discover devices: confirm `OAUTH_CLIENT_SECRET` and `OAUTH_REDIRECT_URI_ALLOWLIST` are set in the backend process, that the Lambda URL matches the Alexa Developer Console, and check the Lambda CloudWatch logs.
 
 ## Licence
 

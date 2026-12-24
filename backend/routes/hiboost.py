@@ -5,6 +5,7 @@ Provides endpoints for monitoring and controlling the HiBoost 10K signal booster
 via the Signal Supervisor cloud API.
 """
 
+import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
@@ -18,6 +19,17 @@ router = APIRouter(prefix="/api/hiboost", tags=["hiboost"])
 hiboost_client = None
 hiboost_service = None
 _db = None
+
+
+def hiboost_enabled() -> bool:
+    """HIBOOST_ENABLED is on unless set to 0, false, no or off."""
+    return os.getenv("HIBOOST_ENABLED", "").strip().lower() not in ("0", "false", "no", "off")
+
+
+def require_hiboost_enabled() -> None:
+    """Route dependency: HiBoost routes do not exist while the integration is off."""
+    if not hiboost_enabled():
+        raise HTTPException(status_code=404, detail="HiBoost is turned off")
 
 
 def set_db(database):
