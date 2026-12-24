@@ -31,9 +31,7 @@ class DigestService:
         if date is None:
             date = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
 
-        day_start = f"{date}T00:00:00"
-        day_end = f"{date}T23:59:59"
-
+        # date() reads both stored formats: SQLite's "date time" and ISO "dateTtime".
         try:
             with self.db.get_connection() as conn:
                 # Device counts — current snapshot
@@ -51,8 +49,8 @@ class DigestService:
                        FROM device_events de
                        JOIN network_devices nd ON nd.device_id = de.device_id
                        WHERE de.event_type = 'new_device'
-                         AND de.timestamp >= ? AND de.timestamp <= ?""",
-                    (day_start, day_end)
+                         AND date(de.timestamp) = ?""",
+                    (date,)
                 ).fetchall()
                 new_devices = [
                     {"name": r[0] or r[1], "mac": r[1]} for r in new_device_rows
@@ -62,8 +60,8 @@ class DigestService:
                 offline_events = conn.execute(
                     """SELECT COUNT(*) FROM device_events
                        WHERE event_type IN ('offline', 'disconnected')
-                         AND timestamp >= ? AND timestamp <= ?""",
-                    (day_start, day_end)
+                         AND date(timestamp) = ?""",
+                    (date,)
                 ).fetchone()[0]
 
                 # Speed test stats for the day
@@ -72,8 +70,8 @@ class DigestService:
                               AVG(upload_mbps), AVG(ping_ms), COUNT(*)
                        FROM speed_tests
                        WHERE error IS NULL
-                         AND timestamp >= ? AND timestamp <= ?""",
-                    (day_start, day_end)
+                         AND date(timestamp) = ?""",
+                    (date,)
                 ).fetchone()
 
                 speed_stats = None
@@ -91,9 +89,9 @@ class DigestService:
                 signal_row = conn.execute(
                     """SELECT AVG(cellular_rsrp)
                        FROM speed_tests
-                       WHERE cellular_rsrp IS NOT NULL
-                         AND timestamp >= ? AND timestamp <= ?""",
-                    (day_start, day_end)
+                       WHERE cellular_rsrp IS NOT NULL AND cellular_rsrp != ''
+                         AND date(timestamp) = ?""",
+                    (date,)
                 ).fetchone()
                 avg_rsrp = round(signal_row[0], 1) if signal_row and signal_row[0] else None
 

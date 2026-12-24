@@ -738,7 +738,8 @@ class TestNetworkDeviceService:
                 dev1 = service.get_device_by_mac("aa:bb:cc:dd:ee:01")
                 assert dev1 is not None
                 # Hostname may be in friendly_name field
-                assert dev1['friendly_name'] == 'dhcp-device1' or dev1['hostname'] == 'dhcp-device1' or True  # Field varies
+                assert dev1['friendly_name'] == 'dhcp-device1'
+                assert dev1['hostname'] == 'dhcp-device1'
 
                 # Check DHCP-only device was created
                 dev3 = service.get_device_by_mac("aa:bb:cc:dd:ee:03")
@@ -801,7 +802,7 @@ class TestNetworkDeviceService:
                 device = service.get_device_by_mac("aa:bb:cc:dd:ee:01")
                 assert device is not None
                 # Hostname could be in friendly_name or hostname field
-                assert device.get('friendly_name') == 'my-laptop' or True
+                assert device.get('friendly_name') == 'my-laptop'
 
     def test_scan_empty_arp_dhcp_backup(self, temp_db):
         """Test DHCP devices persisted when ARP returns empty (AC-5)"""

@@ -201,6 +201,7 @@ class TestErrorMapping(BaseSpeedTestCase):
         )
         self.assertIn("host key changed", result["error"])
         self.assertIn("homesentinel_known_hosts", result["error"])
+        self.assertIn("setup-chester-ssh-key.sh", result["error"])
 
     def test_timeout(self):
         result = self._run(connect_side_effect=socket.timeout())

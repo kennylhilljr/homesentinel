@@ -20,6 +20,8 @@ HOME_GATEWAY = os.getenv("HOME_GATEWAY_IP", "192.168.12.1")
 # so background scans don't run when only a bridge makes the home subnet
 # reachable. Tune via HOME_LATENCY_MS env var if your home LAN runs hotter.
 HOME_LATENCY_MS = float(os.getenv("HOME_LATENCY_MS", "3"))
+# Checks in a row with no answer at all before the status reports an error.
+GATEWAY_FAILURES_BEFORE_ERROR = 3
 
 
 def check_home_network() -> dict:
@@ -33,14 +35,15 @@ def check_home_network() -> dict:
     try:
         # macOS ping: -W is in milliseconds (1000ms wait per packet).
         # The outer subprocess timeout still bounds the call.
+        # Three pings and the best time: one slow reply on WiFi is not "away".
         result = subprocess.run(
-            ["ping", "-c", "1", "-W", "1000", HOME_GATEWAY],
-            capture_output=True, text=True, timeout=3
+            ["ping", "-c", "3", "-i", "0.2", "-W", "1000", HOME_GATEWAY],
+            capture_output=True, text=True, timeout=5
         )
         if result.returncode == 0:
-            m = re.search(r"time[=<]([\d.]+)\s*ms", result.stdout)
-            if m:
-                rtt = float(m.group(1))
+            times = re.findall(r"time[=<]([\d.]+)\s*ms", result.stdout)
+            if times:
+                rtt = min(map(float, times))
                 if rtt < HOME_LATENCY_MS:
                     return {
                         "is_home": True,
@@ -84,6 +87,7 @@ class BackgroundPoller:
         self.home_detail = ""
         self.home_method = ""
         self.auto_scan_paused = False  # User-controlled pause toggle
+        self._gateway_failures = 0
 
     def set_interval(self, interval_seconds: int):
         """Set polling interval"""
@@ -125,9 +129,7 @@ class BackgroundPoller:
                 # 2026-03-12: Check home network before scanning
                 loop = asyncio.get_event_loop()
                 status = await loop.run_in_executor(None, check_home_network)
-                self.is_home = status["is_home"]
-                self.home_method = status["method"]
-                self.home_detail = status["detail"]
+                self._note_home_status(status)
 
                 if self.auto_scan_paused:
                     logger.debug("Auto-scan paused by user — skipping")
@@ -146,6 +148,27 @@ class BackgroundPoller:
                 self.failed_scan_count += 1
                 # Wait before retrying on error
                 await asyncio.sleep(min(self.polling_interval, 5))
+
+    def _note_home_status(self, status: dict) -> None:
+        """Record the gateway check, and make a stop in monitoring visible."""
+        if self.home_method and status["is_home"] != self.is_home:
+            logger.warning(
+                f"Scanning {'resumed' if status['is_home'] else 'stopped'}: {status['detail']}"
+            )
+        self.is_home = status["is_home"]
+        self.home_method = status["method"]
+        self.home_detail = status["detail"]
+
+        if status["method"] != "none":
+            if self._gateway_failures >= GATEWAY_FAILURES_BEFORE_ERROR:
+                self.last_error = None
+            self._gateway_failures = 0
+            return
+        self._gateway_failures += 1
+        if self._gateway_failures >= GATEWAY_FAILURES_BEFORE_ERROR:
+            if self._gateway_failures == GATEWAY_FAILURES_BEFORE_ERROR:
+                logger.warning(f"Gateway down, no scans are running: {status['detail']}")
+            self.last_error = f"Gateway unreachable, no scans are running ({status['detail']})"
 
     async def _perform_scan(self):
         """Perform a single scan"""

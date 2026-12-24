@@ -391,7 +391,10 @@ class EventService:
 
                 for etype, ts in day_events:
                     try:
-                        evt_time = datetime.fromisoformat(ts.replace('Z', '+00:00').replace('+00:00', ''))
+                        # Stored times are UTC, mostly without an offset.
+                        evt_time = datetime.fromisoformat(ts.replace('Z', '+00:00'))
+                        if evt_time.tzinfo is None:
+                            evt_time = evt_time.replace(tzinfo=timezone.utc)
                     except Exception:
                         continue
 
@@ -404,7 +407,7 @@ class EventService:
 
                 # If still online at end of day, count remaining
                 if last_online_time:
-                    end_of_day = day_dt.replace(hour=23, minute=59, second=59)
+                    end_of_day = day_dt.replace(hour=23, minute=59, second=59, microsecond=0)
                     if day_dt.date() == datetime.now(timezone.utc).date():
                         end_of_day = datetime.now(timezone.utc)
                     minutes = (end_of_day - last_online_time).total_seconds() / 60
@@ -453,7 +456,7 @@ class EventService:
 
             with self.db.get_connection() as conn:
                 cursor = conn.execute(
-                    "DELETE FROM device_events WHERE timestamp < ?",
+                    "DELETE FROM device_events WHERE datetime(timestamp) < datetime(?)",
                     (cutoff_date,)
                 )
                 conn.commit()

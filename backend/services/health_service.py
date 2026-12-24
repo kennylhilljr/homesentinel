@@ -57,7 +57,7 @@ class NetworkHealthService:
                 # Linear: -120 dBm = 0, -80 dBm = 15
                 rsrp_row = conn.execute(
                     """SELECT cellular_rsrp FROM speed_tests
-                       WHERE cellular_rsrp IS NOT NULL
+                       WHERE cellular_rsrp IS NOT NULL AND cellular_rsrp != ''
                        ORDER BY timestamp DESC LIMIT 1"""
                 ).fetchone()
                 rsrp = rsrp_row[0] if rsrp_row else -120
