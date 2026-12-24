@@ -25,7 +25,7 @@ HOMESENTINEL_API_KEY = os.getenv("HOMESENTINEL_API_KEY", "").strip()
 # single-use token issued by the key-protected POST /api/sse/token. The long-lived API
 # key never appears in a URL.
 # Marks 401s from this middleware, so the dashboard can tell them apart from
-# integration (Deco, Alexa, ...) 401s that routes pass through.
+# integration (Deco, Chester, ...) 401s that routes pass through.
 AUTH_REQUIRED_HEADER = "X-HomeSentinel-Auth"
 SSE_EVENTS_PATH = "/api/sse/events"
 SSE_TOKEN_TTL_SECONDS = 60
@@ -73,7 +73,6 @@ class APIKeyAuthMiddleware(BaseHTTPMiddleware):
     """Middleware that enforces X-API-Key header on /api/* routes.
 
     Skips auth for:
-      - /oauth/* (Alexa account linking)
       - /static/* (frontend assets)
       - /health (uptime checks)
       - Non-API paths (frontend SPA)
@@ -95,8 +94,7 @@ class APIKeyAuthMiddleware(BaseHTTPMiddleware):
         if path == "/api/health":
             return await call_next(request)
 
-        # Skip auth for OAuth paths (handled under /oauth/ prefix, but check just in case)
-        if path.startswith("/oauth/") or path.startswith("/static/"):
+        if path.startswith("/static/"):
             return await call_next(request)
 
         # 2026-03-12: Require X-API-Key header on all /api/* requests

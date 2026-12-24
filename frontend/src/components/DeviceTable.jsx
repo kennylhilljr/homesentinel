@@ -272,8 +272,6 @@ export default function DeviceTable({
     switch (key) {
       case 'decoName':
         return (device.friendly_name || device.deco_name || device.mac_address || '').toLowerCase();
-      case 'alexaName':
-        return (device.alexa_name || '').toLowerCase();
       case 'decoNode': {
         const mac = (device.mac_address || '').toLowerCase();
         const nodeInfo = clientNodeMap[mac];
@@ -320,7 +318,6 @@ export default function DeviceTable({
     const nodeInfo = clientNodeMap[mac];
     const searchableFields = [
       device.deco_name,
-      device.alexa_name,
       nodeInfo ? nodeInfo.node_name : '',
       device.friendly_name,
       device.hostname,
@@ -531,7 +528,7 @@ export default function DeviceTable({
                   }}
                 >
                   {/* 2026-03-11: Name column — inline edit on double-click, dropdown for suggestions */}
-                  <td className="device-name alexa-name-cell">
+                  <td className="device-name device-name-cell">
                     {inlineEditId === device.device_id ? (
                       <input
                         className="inline-rename-input"

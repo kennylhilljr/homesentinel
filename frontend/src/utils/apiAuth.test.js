@@ -97,7 +97,7 @@ describe('apiAuth', () => {
     installApiAuth(target);
     const seen = [];
     target.addEventListener(AUTH_REQUIRED_EVENT, (event) => seen.push(event.detail));
-    await target.fetch('/api/alexa/devices');
+    await target.fetch('/api/deco/nodes');
     expect(seen).toEqual([]);
   });
 

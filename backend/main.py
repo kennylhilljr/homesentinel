@@ -4,10 +4,12 @@ HomeSentinel Backend - FastAPI Application
 Main entry point for the backend server
 """
 
-from fastapi import FastAPI, HTTPException, Request, Query
+from fastapi import Depends, FastAPI, HTTPException, Request, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
+from fastapi.exception_handlers import http_exception_handler
+from starlette.exceptions import HTTPException as StarletteHTTPException
 import uvicorn
 import os
 import signal
@@ -23,8 +25,10 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # Import database and services
+from paths import state_path
+from ui_port import bind_ui_socket, serve_with_ui_port
 from db import Database, NetworkDeviceRepository, DeviceGroupRepository, DeviceGroupMemberRepository, DeviceEventRepository, DeviceAlertRepository
-from services import NetworkDeviceService, DeviceSearchService, EventService
+from services import NetworkDeviceService, DeviceSearchService, EventService, availability
 from services.polling_service import PollingServiceManager
 from services.oui_service import OUIService
 from services.deco_service import DecoService
@@ -32,9 +36,7 @@ from services.deco_client import DecoClient
 from services.correlation_service import CorrelationService
 from routes import deco as deco_routes
 from routes import settings as settings_routes
-from routes import alexa as alexa_routes
 from routes import chester as chester_routes
-from routes import oauth as oauth_routes
 from routes import alarm_com as alarm_com_routes
 from routes import speedtest as speedtest_routes
 from routes import digest as digest_routes
@@ -48,8 +50,6 @@ from services.speedtest_service import SpeedTestService
 from services.speedtest_scheduler import SpeedTestScheduler
 from services.digest_service import DigestService
 from services.health_service import NetworkHealthService
-from services.alexa_client import AlexaClient
-from services.alexa_service import AlexaService
 from services.chester_client import ChesterClient
 from services.chester_network import ChesterNetworkSource
 from services.chester_service import ChesterService
@@ -101,19 +101,48 @@ elif (_FRONTEND_BUILD / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=str(_FRONTEND_BUILD / "assets")), name="static")
     logger.info(f"Serving Vite build from {_FRONTEND_BUILD}")
 
+def _addresses(client, *attributes):
+    return [url for name in attributes if (url := getattr(client, name, None))]
+
+
+# Which addresses decide whether an API area is reachable. Deco has two: in cloud
+# mode the node, rename and mesh calls still go to the router itself.
+_INTEGRATIONS = (
+    ("/api/deco/", "Deco", lambda: _addresses(getattr(deco_routes.deco_service, "deco_client", None), "active_endpoint", "local_endpoint")),
+    ("/api/chester/", "Chester", lambda: _addresses(chester_routes.chester_client, "base_url")),
+    ("/api/hiboost/", "HiBoost", lambda: _addresses(hiboost_routes.hiboost_client, "api_url")),
+)
+
+
+@app.exception_handler(StarletteHTTPException)
+async def report_unavailable_integration(request: Request, exc: StarletteHTTPException):
+    """Turn a failure from a cooling-down integration into 503 "... is unavailable"."""
+    if exc.status_code in (500, 502):
+        for prefix, name, addresses in _INTEGRATIONS:
+            if request.url.path.startswith(prefix) and (urls := addresses()):
+                state = availability.status(*urls)
+                if not state["available"]:
+                    exc = StarletteHTTPException(
+                        status_code=503,
+                        detail=f"{name} is unavailable",
+                        headers={"Retry-After": str(state["retry_after_seconds"])},
+                    )
+    return await http_exception_handler(request, exc)
+
+
 # Include routes
 app.include_router(deco_routes.router)
 app.include_router(settings_routes.router)
-app.include_router(alexa_routes.router)
 app.include_router(chester_routes.router)
-app.include_router(oauth_routes.router)
 app.include_router(alarm_com_routes.router)
 app.include_router(speedtest_routes.router)
 app.include_router(digest_routes.router)
 app.include_router(health_routes.router)
 app.include_router(sse_routes.router)  # 2026-03-12: SSE push-based device updates
 app.include_router(events_routes.router)  # Event and alert API endpoints
-app.include_router(hiboost_routes.router)
+app.include_router(
+    hiboost_routes.router, dependencies=[Depends(hiboost_routes.require_hiboost_enabled)]
+)
 app.include_router(local_services_routes.router)
 
 # Pydantic models
@@ -166,8 +195,6 @@ deco_service = None
 deco_client = None
 correlation_service = None
 device_repo = None
-alexa_client_instance = None
-alexa_service_instance = None
 chester_client = None
 chester_service = None
 alarm_com_client_instance = None
@@ -177,7 +204,6 @@ hiboost_scheduler = None
 speedtest_service = None
 speedtest_scheduler = None
 retention_scheduler = None  # 2026-03-14: Retention cleanup scheduler
-oauth_cleanup_task = None  # Background sweep for expired OAuth codes/tokens
 local_service_monitor = None
 local_service_monitor_task = None
 
@@ -198,7 +224,7 @@ async def _sample_local_services():
 @app.on_event("startup")
 async def startup_event():
     """Initialize database and services on startup"""
-    global db, device_service, search_service, event_service, polling_manager, group_repo, member_repo, event_repo, alert_repo, oui_service, deco_service, deco_client, correlation_service, device_repo, alexa_client_instance, alexa_service_instance, chester_client, chester_service, alarm_com_client_instance, hiboost_client_instance, hiboost_service_instance, hiboost_scheduler, speedtest_service, speedtest_scheduler, retention_scheduler, local_service_monitor, local_service_monitor_task
+    global db, device_service, search_service, event_service, polling_manager, group_repo, member_repo, event_repo, alert_repo, oui_service, deco_service, deco_client, correlation_service, device_repo, chester_client, chester_service, alarm_com_client_instance, hiboost_client_instance, hiboost_service_instance, hiboost_scheduler, speedtest_service, speedtest_scheduler, retention_scheduler, local_service_monitor, local_service_monitor_task
 
     logger.info("Starting HomeSentinel Backend...")
 
@@ -293,7 +319,7 @@ async def startup_event():
     # Initialize correlation service
     try:
         device_repo = NetworkDeviceRepository(db)
-        correlation_service = CorrelationService(deco_service, device_repo)
+        correlation_service = CorrelationService(deco_service, device_repo, db=db)
         deco_routes.set_correlation_service(correlation_service)
         # 2026-03-10: Now that device_repo exists, wire it into deco_service for status sync
         if deco_service:
@@ -303,28 +329,6 @@ async def startup_event():
         logger.info("Correlation service initialized and routes configured")
     except Exception as e:
         logger.warning(f"Failed to initialize correlation service: {e}")
-
-    # Initialize Alexa client and service
-    try:
-        alexa_client_instance = AlexaClient()
-        alexa_service_instance = AlexaService(alexa_client_instance, db)
-        alexa_routes.set_alexa_client(alexa_client_instance)
-        alexa_routes.set_alexa_service(alexa_service_instance)
-        alexa_routes.set_db(db)
-        alexa_routes.set_deco_service(deco_service)
-        alexa_routes.set_deco_client(deco_client)
-        alexa_routes.set_chester_service(chester_service)
-        alexa_routes.set_chester_client(chester_client)
-        alexa_routes.load_alexa_credentials_on_startup()
-        logger.info("Alexa service initialized and routes configured")
-
-        # Update correlation service with Alexa integration
-        if correlation_service:
-            correlation_service.alexa_service = alexa_service_instance
-            correlation_service.db = db
-            logger.info("Correlation service updated with Alexa integration")
-    except Exception as e:
-        logger.warning(f"Failed to initialize Alexa service: {e}")
 
     # Initialize Alarm.com client
     try:
@@ -337,22 +341,25 @@ async def startup_event():
         logger.warning(f"Failed to initialize Alarm.com client: {e}")
 
     # Initialize HiBoost Signal Booster client and service
-    try:
-        from services.hiboost_client import HiBoostClient
-        from services.hiboost_service import HiBoostService
-        from services.hiboost_scheduler import HiBoostScheduler
-        hiboost_client_instance = HiBoostClient()
-        hiboost_service_instance = HiBoostService(hiboost_client_instance)
-        hiboost_routes.set_hiboost_client(hiboost_client_instance)
-        hiboost_routes.set_hiboost_service(hiboost_service_instance)
-        hiboost_routes.set_db(db)
-        settings_routes.set_hiboost_client(hiboost_client_instance)
-        settings_routes.load_hiboost_credentials_on_startup()
-        hiboost_interval = int(os.getenv("HIBOOST_POLL_INTERVAL", "300"))
-        hiboost_scheduler = HiBoostScheduler(hiboost_service_instance, db, hiboost_interval)
-        logger.info(f"HiBoost service initialized (poll interval: {hiboost_interval}s)")
-    except Exception as e:
-        logger.warning(f"Failed to initialize HiBoost service: {e}")
+    if not hiboost_routes.hiboost_enabled():
+        logger.info("HiBoost is turned off (HIBOOST_ENABLED)")
+    else:
+        try:
+            from services.hiboost_client import HiBoostClient
+            from services.hiboost_service import HiBoostService
+            from services.hiboost_scheduler import HiBoostScheduler
+            hiboost_client_instance = HiBoostClient()
+            hiboost_service_instance = HiBoostService(hiboost_client_instance)
+            hiboost_routes.set_hiboost_client(hiboost_client_instance)
+            hiboost_routes.set_hiboost_service(hiboost_service_instance)
+            hiboost_routes.set_db(db)
+            settings_routes.set_hiboost_client(hiboost_client_instance)
+            settings_routes.load_hiboost_credentials_on_startup()
+            hiboost_interval = int(os.getenv("HIBOOST_POLL_INTERVAL", "300"))
+            hiboost_scheduler = HiBoostScheduler(hiboost_service_instance, db, hiboost_interval)
+            logger.info(f"HiBoost service initialized (poll interval: {hiboost_interval}s)")
+        except Exception as e:
+            logger.warning(f"Failed to initialize HiBoost service: {e}")
 
     # 2026-03-11: Initialize speed test service and 30-min scheduler
     try:
@@ -424,10 +431,6 @@ async def startup_event():
     except Exception as e:
         logger.error(f"Failed to start retention scheduler: {e}")
 
-    # Start OAuth in-memory store expiry sweep
-    global oauth_cleanup_task
-    oauth_cleanup_task = oauth_routes.start_oauth_cleanup_task()
-
 
 @app.on_event("shutdown")
 async def shutdown_event():
@@ -439,14 +442,6 @@ async def shutdown_event():
         local_service_monitor_task.cancel()
         try:
             await local_service_monitor_task
-        except asyncio.CancelledError:
-            pass
-
-    # Cancel OAuth cleanup background task
-    if oauth_cleanup_task and not oauth_cleanup_task.done():
-        oauth_cleanup_task.cancel()
-        try:
-            await oauth_cleanup_task
         except asyncio.CancelledError:
             pass
 
@@ -467,18 +462,13 @@ async def shutdown_event():
 
     # Close Deco client
     if deco_client:
-        deco_client.close()
+        await asyncio.to_thread(deco_client.close)
         logger.info("Deco client closed")
 
     # Close Chester client
     if chester_client:
-        chester_client.close()
+        await asyncio.to_thread(chester_client.close)
         logger.info("Chester client closed")
-
-    # Close Alexa client
-    if alexa_client_instance:
-        alexa_client_instance.close()
-        logger.info("Alexa client closed")
 
     # Close Alarm.com client
     if alarm_com_client_instance:
@@ -492,7 +482,7 @@ async def shutdown_event():
 
     # Close HiBoost client
     if hiboost_client_instance:
-        hiboost_client_instance.close()
+        await asyncio.to_thread(hiboost_client_instance.close)
         logger.info("HiBoost client closed")
 
     # Close database
@@ -525,7 +515,7 @@ async def health():
 
 
 @app.get("/api/devices")
-async def get_devices():
+def get_devices():
     """Get list of discovered devices"""
     if device_service is None:
         raise HTTPException(status_code=500, detail="Device service not initialized")
@@ -539,7 +529,7 @@ async def get_devices():
 
 
 @app.get("/api/devices/online")
-async def get_online_devices():
+def get_online_devices():
     """Get list of online devices"""
     if device_service is None:
         raise HTTPException(status_code=500, detail="Device service not initialized")
@@ -553,7 +543,7 @@ async def get_online_devices():
 
 
 @app.get("/api/devices/offline")
-async def get_offline_devices():
+def get_offline_devices():
     """Get list of offline devices"""
     if device_service is None:
         raise HTTPException(status_code=500, detail="Device service not initialized")
@@ -567,7 +557,7 @@ async def get_offline_devices():
 
 
 @app.get("/api/devices/search")
-async def search_devices(q: str = "", status: Optional[str] = None):
+def search_devices(q: str = "", status: Optional[str] = None):
     """
     Search for devices across multiple fields.
 
@@ -604,7 +594,7 @@ async def search_devices(q: str = "", status: Optional[str] = None):
 
 # 2026-03-12: Home network detection + auto-scan control
 @app.get("/api/network/home-status")
-async def get_home_status():
+def get_home_status():
     """Check if server is on the home network and return auto-scan state."""
     from services.polling_service import check_home_network
     status = check_home_network()
@@ -617,7 +607,7 @@ async def get_home_status():
 
 
 @app.post("/api/network/auto-scan")
-async def toggle_auto_scan(enabled: bool):
+def toggle_auto_scan(enabled: bool):
     """Toggle auto-scan on/off. When off, background scans are paused."""
     poller = polling_manager.get_poller()
     if poller is None:
@@ -627,7 +617,7 @@ async def toggle_auto_scan(enabled: bool):
 
 
 @app.get("/api/config/polling")
-async def get_polling_config():
+def get_polling_config():
     """Get polling configuration"""
     if device_service is None:
         raise HTTPException(status_code=500, detail="Device service not initialized")
@@ -638,12 +628,14 @@ async def get_polling_config():
     return {
         "interval": config.get('polling_interval_seconds', 60),
         "last_scan": config.get('last_scan_timestamp'),
-        "polling_status": status
+        "polling_status": status,
+        # The dashboard hides its HiBoost screens when this is false.
+        "hiboost_enabled": hiboost_routes.hiboost_enabled(),
     }
 
 
 @app.post("/api/config/polling")
-async def update_polling_config(interval: int):
+def update_polling_config(interval: int):
     """Update polling interval"""
     if device_service is None:
         raise HTTPException(status_code=500, detail="Device service not initialized")
@@ -663,7 +655,7 @@ async def update_polling_config(interval: int):
 
 
 @app.post("/api/devices/scan-now")
-async def trigger_manual_scan():
+def trigger_manual_scan():
     """Manually trigger a network scan"""
     if device_service is None:
         raise HTTPException(status_code=500, detail="Device service not initialized")
@@ -687,7 +679,7 @@ async def trigger_manual_scan():
 
 # Device metadata endpoints
 @app.get("/api/devices/{device_id}")
-async def get_device_details(device_id: str):
+def get_device_details(device_id: str):
     """Get full device details including vendor information"""
     if device_service is None:
         raise HTTPException(status_code=500, detail="Device service not initialized")
@@ -701,7 +693,7 @@ async def get_device_details(device_id: str):
 
 # 2026-03-12: Device presence history for timeline heatmap
 @app.get("/api/devices/{device_id}/presence-history")
-async def get_device_presence_history(device_id: str, days: int = 7):
+def get_device_presence_history(device_id: str, days: int = 7):
     """Get per-day presence history for a device (hourly online/offline)."""
     if event_service is None:
         raise HTTPException(status_code=500, detail="Event service not initialized")
@@ -713,7 +705,7 @@ async def get_device_presence_history(device_id: str, days: int = 7):
 
 
 @app.put("/api/devices/{device_id}")
-async def update_device(device_id: str, updates: DeviceUpdate):
+def update_device(device_id: str, updates: DeviceUpdate):
     """Update device metadata"""
     if device_service is None:
         raise HTTPException(status_code=500, detail="Device service not initialized")
@@ -745,7 +737,7 @@ async def update_device(device_id: str, updates: DeviceUpdate):
 
 
 @app.delete("/api/devices/{device_id}")
-async def delete_device(device_id: str):
+def delete_device(device_id: str):
     """Permanently delete a device from the database"""
     if device_service is None:
         raise HTTPException(status_code=500, detail="Device service not initialized")
@@ -764,7 +756,7 @@ async def delete_device(device_id: str):
 
 # Device Group endpoints
 @app.post("/api/device-groups")
-async def create_device_group(group_data: DeviceGroupCreate):
+def create_device_group(group_data: DeviceGroupCreate):
     """Create a new device group"""
     if group_repo is None:
         raise HTTPException(status_code=500, detail="Group service not initialized")
@@ -779,7 +771,7 @@ async def create_device_group(group_data: DeviceGroupCreate):
 
 
 @app.get("/api/device-groups")
-async def list_device_groups():
+def list_device_groups():
     """List all device groups"""
     if group_repo is None:
         raise HTTPException(status_code=500, detail="Group service not initialized")
@@ -796,7 +788,7 @@ async def list_device_groups():
 
 
 @app.get("/api/device-groups/{group_id}")
-async def get_device_group(group_id: str):
+def get_device_group(group_id: str):
     """Get group details with members"""
     if group_repo is None or member_repo is None:
         raise HTTPException(status_code=500, detail="Group service not initialized")
@@ -818,7 +810,7 @@ async def get_device_group(group_id: str):
 
 
 @app.put("/api/device-groups/{group_id}")
-async def update_device_group(group_id: str, updates: DeviceGroupUpdate):
+def update_device_group(group_id: str, updates: DeviceGroupUpdate):
     """Update group metadata"""
     if group_repo is None:
         raise HTTPException(status_code=500, detail="Group service not initialized")
@@ -836,7 +828,7 @@ async def update_device_group(group_id: str, updates: DeviceGroupUpdate):
 
 
 @app.delete("/api/device-groups/{group_id}")
-async def delete_device_group(group_id: str):
+def delete_device_group(group_id: str):
     """Delete a device group"""
     if group_repo is None:
         raise HTTPException(status_code=500, detail="Group service not initialized")
@@ -853,7 +845,7 @@ async def delete_device_group(group_id: str):
 
 
 @app.post("/api/device-groups/{group_id}/members")
-async def add_device_to_group(group_id: str, member_data: DeviceGroupMemberAdd):
+def add_device_to_group(group_id: str, member_data: DeviceGroupMemberAdd):
     """Add device to group"""
     if group_repo is None or member_repo is None:
         raise HTTPException(status_code=500, detail="Group service not initialized")
@@ -875,7 +867,7 @@ async def add_device_to_group(group_id: str, member_data: DeviceGroupMemberAdd):
 
 
 @app.delete("/api/device-groups/{group_id}/members/{device_id}")
-async def remove_device_from_group(group_id: str, device_id: str):
+def remove_device_from_group(group_id: str, device_id: str):
     """Remove device from group"""
     if group_repo is None or member_repo is None:
         raise HTTPException(status_code=500, detail="Group service not initialized")
@@ -894,7 +886,7 @@ async def remove_device_from_group(group_id: str, device_id: str):
 # Event and Alert Endpoints
 # 2026-03-12: Added Query validation for limit/offset to prevent abuse
 @app.get("/api/events")
-async def get_events(
+def get_events(
     device_id: Optional[str] = None,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
@@ -935,7 +927,7 @@ async def get_events(
 
 # 2026-03-12: Added Query validation for limit/offset
 @app.get("/api/events/alerts")
-async def get_alerts(
+def get_alerts(
     limit: int = Query(default=50, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
 ):
@@ -956,7 +948,7 @@ async def get_alerts(
 
 
 @app.post("/api/events/alerts/{alert_id}/dismiss")
-async def dismiss_alert(alert_id: str, body: AlertDismiss = None):
+def dismiss_alert(alert_id: str, body: AlertDismiss = None):
     """Dismiss an alert"""
     if event_service is None:
         raise HTTPException(status_code=500, detail="Event service not initialized")
@@ -975,7 +967,7 @@ async def dismiss_alert(alert_id: str, body: AlertDismiss = None):
 
 
 @app.get("/api/events/stats")
-async def get_event_stats():
+def get_event_stats():
     """Get event statistics"""
     if event_service is None:
         raise HTTPException(status_code=500, detail="Event service not initialized")
@@ -1024,11 +1016,12 @@ def run_server(cert_dir=None):
     # so the policy can never report auth=on for an app that runs without it.
     env = dict(os.environ)
     env["HOMESENTINEL_API_KEY"] = auth_middleware.HOMESENTINEL_API_KEY
-    cert_dir = cert_dir or os.path.join(os.path.dirname(os.path.abspath(__file__)), "certs")
+    if cert_dir:
+        cert_file, key_file = os.path.join(cert_dir, "cert.pem"), os.path.join(cert_dir, "key.pem")
+    else:
+        cert_file, key_file = state_path("certs/cert.pem"), state_path("certs/key.pem")
     try:
-        config = resolve_startup_config(
-            env, os.path.join(cert_dir, "cert.pem"), os.path.join(cert_dir, "key.pem")
-        )
+        config = resolve_startup_config(env, cert_file, key_file)
     except StartupPolicyError as e:
         logger.error("Refusing to start: %s", e)
         raise SystemExit(1)
@@ -1040,11 +1033,10 @@ def run_server(cert_dir=None):
         logger.warning(
             "HOMESENTINEL_ALLOW_INSECURE_BIND is set: non-loopback bind may lack API key auth or TLS"
         )
-    # uvicorn >= 0.29 re-raises SIGTERM after its graceful shutdown. Exit 0 then, or launchd
-    # (KeepAlive SuccessfulExit=false) restarts a backend that was asked to stop.
+    # uvicorn >= 0.29 re-raises SIGTERM after its graceful shutdown. Exit 0 then: a stop
+    # that was asked for is not a failure.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
-    uvicorn.run(
-        app,
+    options = dict(
         host=config.host,
         port=config.port,
         ssl_certfile=config.ssl_certfile,
@@ -1055,6 +1047,13 @@ def run_server(cert_dir=None):
         # exit timeout.
         timeout_graceful_shutdown=5,
     )
+    # A local install also serves the dashboard over plain HTTP on loopback.
+    ui_port = env.get("HOMESENTINEL_UI_PORT")
+    sock = bind_ui_socket(int(ui_port)) if ui_port else None
+    if sock is not None:
+        serve_with_ui_port(app, options, sock)
+    else:
+        uvicorn.run(app, **options)
 
 
 if __name__ == "__main__":

@@ -1653,8 +1653,8 @@
   color: var(--text);
 }
 
-/* Alexa Name cell with dropdown */
-.alexa-name-cell {
+/* Name cell with dropdown */
+.device-name-cell {
   position: relative;
   display: flex;
   align-items: center;
@@ -1666,12 +1666,6 @@
   color: var(--text-muted);
   font-style: italic;
   opacity: 0.6;
-}
-
-.alexa-device-type {
-  text-transform: capitalize;
-  color: var(--text);
-  font-size: inherit;
 }
 
 /* 2026-03-10: Deco node info + mesh toggle in dashboard */

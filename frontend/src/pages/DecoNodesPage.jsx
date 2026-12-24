@@ -268,7 +268,7 @@ function DecoNodesPage() {
       {noClientData && !error && (
         <div className="warning-message">
           <strong>No per-node client data from TP-Link cloud API.</strong>{' '}
-          Use the <strong>Device Naming</strong> tab to identify devices using Alexa names.
+          Double-click a name on the Dashboard to identify a device.
         </div>
       )}
 

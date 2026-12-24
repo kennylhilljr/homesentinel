@@ -14,11 +14,13 @@ dedicated known_hosts file, rather than the old StrictHostKeyChecking=no).
 Auth order is key first, password second.
 """
 
+import functools
 import json
 import logging
 import os
 import socket
 import uuid
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -37,6 +39,17 @@ SPEEDTEST_TIMEOUT_SECONDS = 180  # speedtest can take up to ~2 min
 SPEEDTEST_COMMAND = "speedtest --format=json --accept-license --accept-gdpr"
 
 SETUP_HINT = "run ./scripts/setup-chester-ssh-key.sh to install the key on Chester"
+
+
+def _holds_db_lock(method):
+    """Run a method that uses ``db.connection`` directly under the database lock."""
+
+    @functools.wraps(method)
+    def locked(self, *args, **kwargs):
+        with getattr(self.db, "lock", None) or nullcontext():
+            return method(self, *args, **kwargs)
+
+    return locked
 
 
 class SpeedTestService:
@@ -354,6 +367,7 @@ class SpeedTestService:
             logger.warning(f"Failed to capture cellular snapshot: {e}")
             return empty
 
+    @_holds_db_lock
     def _store_result(self, result: Dict[str, Any]):
         """Store a speed test result in the database."""
         conn = self.db.connection
@@ -427,6 +441,7 @@ class SpeedTestService:
         logger.error(f"Speed test error stored: {error}")
         return result
 
+    @_holds_db_lock
     def get_latest(self) -> Optional[Dict[str, Any]]:
         """Get the most recent speed test result."""
         conn = self.db.connection
@@ -437,6 +452,7 @@ class SpeedTestService:
             return None
         return dict(row)
 
+    @_holds_db_lock
     def get_previous(self) -> Optional[Dict[str, Any]]:
         """Get the second most recent speed test result (for % change calc)."""
         conn = self.db.connection
@@ -470,6 +486,7 @@ class SpeedTestService:
 
         return {"latest": latest, "previous": previous, "change": change}
 
+    @_holds_db_lock
     def get_history(self, hours: int = 24) -> List[Dict[str, Any]]:
         """Get speed test results for the last N hours."""
         conn = self.db.connection
@@ -482,6 +499,7 @@ class SpeedTestService:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    @_holds_db_lock
     def get_all_history(self, limit: int = 500) -> List[Dict[str, Any]]:
         """Get all speed test results (for insights analysis)."""
         conn = self.db.connection
@@ -491,6 +509,7 @@ class SpeedTestService:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    @_holds_db_lock
     def get_stats(self, hours: int = 24) -> Dict[str, Any]:
         """Get aggregate stats for the last N hours."""
         conn = self.db.connection
@@ -515,6 +534,7 @@ class SpeedTestService:
             return {"test_count": 0}
         return {k: round(v, 2) if isinstance(v, float) else v for k, v in dict(row).items()}
 
+    @_holds_db_lock
     def get_hourly_averages(self, days: int = 7) -> List[Dict[str, Any]]:
         """Get average speeds grouped by hour of day (for pattern detection)."""
         conn = self.db.connection
@@ -536,6 +556,7 @@ class SpeedTestService:
 
     # -- Insights storage --
 
+    @_holds_db_lock
     def store_insight(self, insight: Dict[str, Any]):
         """Store an AI-generated insight."""
         conn = self.db.connection
@@ -556,6 +577,7 @@ class SpeedTestService:
         )
         conn.commit()
 
+    @_holds_db_lock
     def get_insights(self, limit: int = 20) -> List[Dict[str, Any]]:
         """Get the latest insight per type, excluding expired ones.
         2026-03-15: Deduplicated by insight_type — previously all historical

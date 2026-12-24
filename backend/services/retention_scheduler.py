@@ -3,6 +3,7 @@ Retention Scheduler for HomeSentinel
 Manages APScheduler-based cleanup tasks for events and alerts
 """
 
+import asyncio
 import logging
 from datetime import datetime, timezone
 from typing import Optional
@@ -102,7 +103,7 @@ class RetentionScheduler:
             logger.info(f"Starting retention cleanup task at {datetime.now(timezone.utc).isoformat()}")
 
             # Run cleanup
-            result = self.cleanup_service.cleanup_all(self.retention_days)
+            result = await asyncio.to_thread(self.cleanup_service.cleanup_all, self.retention_days)
 
             # Update stats
             self.last_cleanup = datetime.now(timezone.utc).isoformat()

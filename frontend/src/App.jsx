@@ -3,17 +3,15 @@
 // 2026-05-10: Migrated nav + theme toggle to Material Symbols SVGs (per-icon, tree-shaken)
 import React, { useState, useEffect } from 'react';
 import {
-  IconMonitorHeart, IconHub, IconSpeaker, IconLightGroup,
+  IconMonitorHeart, IconHub,
   IconSpeed, IconCellTower, IconSettings,
   IconLightMode, IconDarkMode,
-  IconLan, IconCottage, IconMonitoring,
+  IconLan, IconMonitoring,
 } from './icons';
 import './App.css';
 import DeviceDetailCard from './components/DeviceDetailCard';
 import DecoTopologyPage from './pages/DecoTopologyPage';
 import SettingsPage from './pages/SettingsPage';
-import AlexaDevicesPage from './pages/AlexaDevicesPage';
-import SmartHomePage from './pages/SmartHomePage';
 import SpeedInsightsPage from './pages/SpeedInsightsPage';
 import HiBoostPage from './pages/HiBoostPage';
 import LocalServicesPage from './pages/LocalServicesPage';
@@ -67,6 +65,12 @@ function App() {
     handleDeviceUpdate: hookHandleDeviceUpdate,
     pollingCallbacksRef,
   } = useDevicePolling();
+
+  // Shown until the server says HiBoost is turned off.
+  const hiboostEnabled = pollingConfig?.hiboost_enabled !== false;
+  useEffect(() => {
+    if (!hiboostEnabled && currentPage === 'hiboost') setCurrentPage('dashboard');
+  }, [hiboostEnabled, currentPage]);
 
   // 2026-03-12: Helper — is this device new (first seen within last 24h)?
   const isNewDevice = (device) => {
@@ -170,7 +174,7 @@ function App() {
             </div>
           </div>
         </div>
-        {/* 2026-03-12: Nav consolidated into 3 groups — Network | Smart Home | Performance */}
+        {/* 2026-03-12: Nav consolidated into groups — Network | Performance */}
         {/* 2026-05-07: Group labels gain SVG icon + descriptive title for clearer category identity */}
         <nav className="main-nav" aria-label="Primary navigation">
           <div className="nav-group" role="group" aria-label="Network monitoring">
@@ -193,22 +197,6 @@ function App() {
               </button>
             </div>
           </div>
-          <div className="nav-group" role="group" aria-label="Smart home devices">
-            <span className="nav-group-label">
-              <IconCottage className="nav-group-label-icon" width={12} height={12} aria-hidden />
-              Smart Home
-            </span>
-            <div className="nav-group-buttons">
-              <button className={`nav-button ${currentPage === 'alexa' ? 'active' : ''}`} onClick={() => navigateTo('alexa')} title="Alexa devices">
-                <IconSpeaker className="nav-icon" width={16} height={16} aria-hidden />
-                Alexa
-              </button>
-              <button className={`nav-button ${currentPage === 'smart-home' ? 'active' : ''}`} onClick={() => navigateTo('smart-home')} title="Smart home controls">
-                <IconLightGroup className="nav-icon" width={16} height={16} aria-hidden />
-                Controls
-              </button>
-            </div>
-          </div>
           <div className="nav-group" role="group" aria-label="Connection performance">
             <span className="nav-group-label">
               <IconMonitoring className="nav-group-label-icon" width={12} height={12} aria-hidden />
@@ -219,10 +207,12 @@ function App() {
                 <IconSpeed className="nav-icon" width={16} height={16} aria-hidden />
                 Speed
               </button>
-              <button className={`nav-button ${currentPage === 'hiboost' ? 'active' : ''}`} onClick={() => navigateTo('hiboost')} title="HiBoost cellular signal booster">
-                <IconCellTower className="nav-icon" width={16} height={16} aria-hidden />
-                HiBoost
-              </button>
+              {hiboostEnabled && (
+                <button className={`nav-button ${currentPage === 'hiboost' ? 'active' : ''}`} onClick={() => navigateTo('hiboost')} title="HiBoost cellular signal booster">
+                  <IconCellTower className="nav-icon" width={16} height={16} aria-hidden />
+                  HiBoost
+                </button>
+              )}
             </div>
           </div>
           {/* 2026-05-07: Theme toggle — visible affordance so users discover light/dark variants */}
@@ -247,12 +237,10 @@ function App() {
       <main className="App-main" id="main-content">
         {/* Pages: lazy-mount on first visit, then stay in DOM hidden to avoid refetch on tab switch */}
         {mountedPages.has('topology') && <div style={{ display: currentPage === 'topology' ? '' : 'none' }}><DecoTopologyPage /></div>}
-        {mountedPages.has('alexa') && <div style={{ display: currentPage === 'alexa' ? '' : 'none' }}><AlexaDevicesPage /></div>}
-        {mountedPages.has('smart-home') && <div style={{ display: currentPage === 'smart-home' ? '' : 'none' }}><SmartHomePage /></div>}
         {mountedPages.has('speed-insights') && <div style={{ display: currentPage === 'speed-insights' ? '' : 'none' }}><SpeedInsightsPage /></div>}
-        {mountedPages.has('hiboost') && <div style={{ display: currentPage === 'hiboost' ? '' : 'none' }}><HiBoostPage /></div>}
+        {hiboostEnabled && mountedPages.has('hiboost') && <div style={{ display: currentPage === 'hiboost' ? '' : 'none' }}><HiBoostPage /></div>}
         {mountedPages.has('local-services') && <div style={{ display: currentPage === 'local-services' ? '' : 'none' }}><LocalServicesPage /></div>}
-        {mountedPages.has('settings') && <div style={{ display: currentPage === 'settings' ? '' : 'none' }}><SettingsPage theme={theme} onThemeChange={setTheme} /></div>}
+        {mountedPages.has('settings') && <div style={{ display: currentPage === 'settings' ? '' : 'none' }}><SettingsPage theme={theme} onThemeChange={setTheme} hiboostEnabled={hiboostEnabled} /></div>}
 
         {/* Dashboard Page */}
         {currentPage === 'dashboard' && (

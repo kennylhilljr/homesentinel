@@ -3,6 +3,7 @@ Deco Service for HomeSentinel
 Manages Deco node data retrieval, enrichment, and caching
 """
 
+import threading
 import logging
 import base64
 from typing import List, Dict, Any, Optional
@@ -13,6 +14,7 @@ from services.deco_client import (
     DecoClient,
     InvalidCredentialsError,
 )
+from services.synchronized import synchronized
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +49,7 @@ class DecoService:
             deco_client: DecoClient instance (creates new one if not provided)
         """
         self.deco_client = deco_client or DecoClient()
+        self._lock = threading.RLock()
         self._device_repo = None  # 2026-03-10: Set via set_device_repo() to sync node status to network_devices
         self._nodes_cache: Optional[List[Dict[str, Any]]] = None
         self._cache_timestamp: Optional[datetime] = None
@@ -88,6 +91,7 @@ class DecoService:
         except Exception as e:
             logger.debug(f"Failed to sync Deco node statuses: {e}")
 
+    @synchronized("_lock")
     def get_nodes_with_details(self) -> List[Dict[str, Any]]:
         """
         Get list of Deco nodes with enriched details
@@ -532,6 +536,7 @@ class DecoService:
             logger.warning(f"Could not parse signal value: {signal_value}")
             return 0
 
+    @synchronized("_lock")
     def clear_cache(self) -> None:
         """Clear the node cache"""
         self._nodes_cache = None
@@ -542,6 +547,7 @@ class DecoService:
         self._qos_timestamp = None
         logger.info("All caches cleared")
 
+    @synchronized("_lock")
     def get_wifi_config(self) -> Dict[str, Any]:
         """
         Get WiFi configuration from Deco API
@@ -586,6 +592,7 @@ class DecoService:
             logger.error(f"API connection error: {e}")
             raise
 
+    @synchronized("_lock")
     def get_qos_settings(self) -> Dict[str, Any]:
         """
         Get QoS (Quality of Service) settings and per-device bandwidth allocation

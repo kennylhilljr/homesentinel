@@ -77,7 +77,7 @@ export function installApiAuth(target = window) {
 
     const response = await originalFetch(input, nextInit);
     // Only HomeSentinel's own auth 401s (marked by the middleware) mean the key is
-    // missing or wrong; integrations such as Deco or Alexa can also answer 401.
+    // missing or wrong; integrations such as Deco or Chester can also answer 401.
     if (response && response.status === 401 && isHomeSentinelAuthFailure(response)) {
       target.dispatchEvent(new CustomEvent(AUTH_REQUIRED_EVENT, { detail: { hadKey: Boolean(key) } }));
     }

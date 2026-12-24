@@ -86,37 +86,36 @@ docker compose up -d               # Docker deployment
 | `backend/main.py` | FastAPI entry point — routes, startup/shutdown, CORS, SPA catch-all |
 | `backend/db.py` | SQLite connection, WAL mode, write locking, migration runner |
 | `backend/utils.py` | MAC normalization, Fernet credential encryption/decryption |
-| `backend/routes/` | 12 API route modules (deco, chester, alexa, hiboost, alarm_com, etc.) |
-| `backend/services/` | 23 service files (clients, scanners, schedulers) |
+| `backend/routes/` | 11 API route modules (deco, chester, hiboost, alarm_com, etc.) |
+| `backend/services/` | 22 service files (clients, scanners, schedulers) |
 | `backend/middleware/auth.py` | API key auth middleware (`X-API-Key` header; one-time SSE tokens from `POST /api/sse/token`) |
 | `frontend/src/utils/apiAuth.js`, `eventStream.js` | Dashboard sends the stored key as `X-API-Key`; SSE opens with a one-time token |
-| `backend/migrations/` | 16 sequential SQL migrations (001–016) |
+| `backend/migrations/` | 19 sequential SQL migrations (001–019) |
 | `backend/tests/` | 20 pytest test files |
 | `frontend/src/App.jsx` | Main React app — theme, nav, lazy page mounting |
 | `frontend/src/hooks/useDevicePolling.js` | Central data hook — SSE + multi-tier polling |
-| `frontend/src/components/` | 34+ React components |
-| `frontend/src/pages/` | 11 page components |
-| `lambda/lambda_function.py` | Alexa Smart Home Skill v3 (AWS Lambda) |
+| `frontend/src/components/` | 20 React components |
+| `frontend/src/pages/` | 8 page components |
 
 ## Architecture
 
 ```
 FastAPI Backend (HTTPS :8443)
-├── Routes (12 modules)
-│   ├── devices, events, settings, sse, digest, health, oauth
-│   └── deco, chester, alexa, hiboost, alarm_com, speedtest
-├── Services (23 modules)
+├── Routes (11 modules)
+│   ├── devices, events, settings, sse, digest, health, local_services
+│   └── deco, chester, hiboost, alarm_com, speedtest
+├── Services (22 modules)
 │   ├── Device Scanner (ARP scan + Deco merge)
-│   ├── Integration Clients (Deco, Chester, Alexa, HiBoost, Alarm.com)
+│   ├── Integration Clients (Deco, Chester, HiBoost, Alarm.com)
 │   ├── Background Schedulers (polling, speedtest, hiboost, retention)
 │   └── Analytics (correlation, OUI lookup, health score, digest)
-├── SQLite (WAL mode, 16 migrations, threading.Lock for writes)
+├── SQLite (WAL mode, 19 migrations, one lock for the shared connection)
 └── Fernet Encryption (credentials at rest)
 
 React Frontend (:2026)
 ├── useDevicePolling hook (SSE + 15s/30s/60s polling tiers)
-├── 11 Pages (Dashboard, Topology, Alexa, SmartHome, Speed, HiBoost, Settings, ...)
-└── 34+ Components (DeviceTable, DecoTopologyView, CellularCard, ...)
+├── 8 Pages (Dashboard, Topology, Services, Speed, HiBoost, Settings, ...)
+└── 20 Components (DeviceTable, DecoTopologyView, CellularCard, ...)
 ```
 
 ## Route Prefixes
@@ -127,7 +126,6 @@ React Frontend (:2026)
 | `/api/events` | `main.py` + `routes/events.py` | Events, alerts, stats |
 | `/api/deco` | `routes/deco.py` | Mesh nodes, topology, WiFi, QoS |
 | `/api/chester` | `routes/chester.py` | 5G router status, cellular signal |
-| `/api/alexa` | `routes/alexa.py` | Alexa devices, state, control |
 | `/api/hiboost` | `routes/hiboost.py` | Signal booster RF parameters |
 | `/api/alarm-com` | `routes/alarm_com.py` | Partitions, sensors, locks |
 | `/api/speedtest` | `routes/speedtest.py` | Speed test execution + history |
@@ -135,7 +133,6 @@ React Frontend (:2026)
 | `/api/sse` | `routes/sse.py` | Server-Sent Events stream |
 | `/api/digest` | `routes/digest.py` | Daily network digest |
 | `/api/network` | `routes/health.py` | Health score (0-100) |
-| `/oauth` | `routes/oauth.py` | Alexa account linking OAuth |
 
 ## Key Environment Variables
 
@@ -145,22 +142,22 @@ React Frontend (:2026)
 | `HOMESENTINEL_HOST` | `127.0.0.1` | Bind address (non-loopback needs API key + TLS) |
 | `NETWORK_SUBNET` | `192.168.12.0/24` | ARP scan subnet |
 | `POLLING_INTERVAL_SECONDS` | `60` | Device scan interval |
+| `HOMESENTINEL_UI_PORT` | _(empty)_ | Extra plain HTTP port on loopback (macOS install: `2026`) |
 | `HOMESENTINEL_API_KEY` | _(empty)_ | API key (empty = auth disabled) |
 | `HOMESENTINEL_ALLOW_INSECURE_BIND` | _(empty)_ | `1` = allow insecure non-loopback bind |
 | `HOMESENTINEL_FRONTEND_HOST` | `127.0.0.1` | Vite dev server bind (non-loopback needs override) |
 | `HOMESENTINEL_PROXY_TARGET` | `https://localhost:8443` | Vite `/api` proxy target (compose: `https://backend:8443`) |
 | `CREDENTIAL_KEY` | _(auto-gen)_ | Fernet encryption key |
-| `OAUTH_CLIENT_SECRET` | _(required)_ | OAuth secret for Alexa |
-| `OAUTH_REDIRECT_URI_ALLOWLIST` | _(required)_ | Allowed Alexa `redirect_uri` prefixes (OAuth off if unset) |
 | `SPEEDTEST_INTERVAL_SECONDS` | `1800` | Speed test interval |
+| `HIBOOST_ENABLED` | _(on)_ | `false`, `0`, `no` or `off` turns off HiBoost screens, routes, scheduler and polling |
 | `HIBOOST_POLL_INTERVAL` | `300` | HiBoost RF poll interval |
 | `RETENTION_DAYS` | `90` | Event data retention |
 
 ## Database
 
 - **Engine**: SQLite with WAL journal mode
-- **Write safety**: `threading.Lock` serializes all writes (avoids "database locked")
-- **Migrations**: Sequential SQL files in `backend/migrations/` (001–016)
+- **Write safety**: one re-entrant lock (`Database.lock`) serializes use of the shared connection
+- **Migrations**: Sequential SQL files in `backend/migrations/` (001 to 019)
 - **Credentials**: Encrypted at rest with Fernet; key from `CREDENTIAL_KEY` env var or auto-generated `.credential_key` file
 
 ## Key Patterns

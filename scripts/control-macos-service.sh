@@ -15,6 +15,15 @@ case "$ACTION" in
   *) echo "Action is not allowlisted" >&2; exit 64 ;;
 esac
 
+# Without its own agent the dashboard is part of the backend.
+if [ "$SERVICE" = "frontend" ] && [ ! -f "$HOME/Library/LaunchAgents/$LABEL.plist" ]; then
+  if [ "$ACTION" = "stop" ]; then
+    echo "The dashboard is served by the backend; stop the backend instead." >&2
+    exit 64
+  fi
+  LABEL="com.homesentinel.backend"
+fi
+
 if [ "$ACTION" = "restart" ]; then
   launchctl kickstart -k "$USER_DOMAIN/$LABEL"
 else

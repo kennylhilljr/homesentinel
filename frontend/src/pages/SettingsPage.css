@@ -328,20 +328,6 @@
   border: 1px solid #f6bfd0;
 }
 
-.alexa-web-settings {
-  margin-top: 14px;
-  padding: 16px;
-  border: 1px solid #d9e3f8;
-  border-radius: 12px;
-  background: #f7faff;
-}
-
-.alexa-web-settings h3 {
-  margin: 0 0 6px;
-  font-size: 0.98rem;
-  color: #1a2a45;
-}
-
 @media (max-width: 768px) {
   .settings-page {
     padding: 2px;
