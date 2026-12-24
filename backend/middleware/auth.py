@@ -28,12 +28,15 @@ HOMESENTINEL_API_KEY = os.getenv("HOMESENTINEL_API_KEY", "").strip()
 # integration (Deco, Chester, ...) 401s that routes pass through.
 AUTH_REQUIRED_HEADER = "X-HomeSentinel-Auth"
 SSE_EVENTS_PATH = "/api/sse/events"
+API_DOCS_PATHS = {"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
 SSE_TOKEN_TTL_SECONDS = 60
 _used_sse_tokens: dict = {}  # nonce -> expiry, kept until the token would have expired anyway
 
 
 def _sign_sse_payload(payload: str) -> str:
-    return hmac.new(HOMESENTINEL_API_KEY.encode(), b"sse-token:" + payload.encode(), sha256).hexdigest()
+    return hmac.new(
+        HOMESENTINEL_API_KEY.encode(), b"sse-token:" + payload.encode(), sha256
+    ).hexdigest()
 
 
 def issue_sse_token(now: float = None):
@@ -86,8 +89,8 @@ class APIKeyAuthMiddleware(BaseHTTPMiddleware):
 
         path = request.url.path
 
-        # Skip auth for non-API paths
-        if not path.startswith("/api/"):
+        # Skip auth for non-API paths, except the pages that describe the whole API
+        if not path.startswith("/api/") and path not in API_DOCS_PATHS:
             return await call_next(request)
 
         # Skip auth for health endpoint
@@ -107,7 +110,9 @@ class APIKeyAuthMiddleware(BaseHTTPMiddleware):
             and consume_sse_token(request.query_params.get("token", ""))
         ):
             return await call_next(request)
-        if not provided_key or not hmac.compare_digest(provided_key, HOMESENTINEL_API_KEY):
+        if not provided_key or not hmac.compare_digest(
+            provided_key, HOMESENTINEL_API_KEY
+        ):
             client_host = request.client.host if request.client else "unknown"
             logger.warning("API key auth failed for %s from %s", path, client_host)
             return JSONResponse(

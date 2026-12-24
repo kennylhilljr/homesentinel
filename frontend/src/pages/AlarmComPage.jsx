@@ -95,6 +95,7 @@ function AlarmComPage() {
         setOtpCode('');
         await fetchStatus();
         await fetchDevices();
+        if (data.cookie_saved === false) setError(data.message);
       } else {
         setError(data.detail || 'OTP failed');
       }

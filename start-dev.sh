@@ -5,53 +5,58 @@ echo "Starting HomeSentinel Development Servers..."
 
 NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
 if [ -s "$NVM_DIR/nvm.sh" ]; then
-    . "$NVM_DIR/nvm.sh"
-    nvm use --lts >/dev/null 2>&1 || nvm use node >/dev/null 2>&1 || true
+	. "$NVM_DIR/nvm.sh"
+	nvm use --lts >/dev/null 2>&1 || nvm use node >/dev/null 2>&1 || true
 fi
 
 # Install backend dependencies
 echo "Installing backend dependencies..."
 PYTHON_BIN="${PYTHON_BIN:-}"
 if [ -z "$PYTHON_BIN" ]; then
-    for candidate in python3.12 python3.11 python3; do
-        if command -v "$candidate" >/dev/null 2>&1; then
-            PYTHON_BIN="$candidate"
-            break
-        fi
-    done
+	for candidate in python3.12 python3.11 python3; do
+		if command -v "$candidate" >/dev/null 2>&1; then
+			PYTHON_BIN="$candidate"
+			break
+		fi
+	done
 fi
 
 if [ -z "$PYTHON_BIN" ]; then
-    echo "No Python 3 interpreter found."
-    exit 1
+	echo "No Python 3 interpreter found."
+	exit 1
 fi
 
 if ! "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)'; then
-    echo "Python 3.11 or newer is required ($PYTHON_BIN is older)."
-    exit 1
+	echo "Python 3.11 or newer is required ($PYTHON_BIN is older)."
+	exit 1
 fi
 
 if [ -x backend/.venv/bin/python ]; then
-    if ! backend/.venv/bin/python - <<'PY'
+	if ! backend/.venv/bin/python - <<'PY'
 import sys
 major, minor = sys.version_info[:2]
 raise SystemExit(0 if major == 3 and 11 <= minor <= 12 else 1)
 PY
-    then
-        mv backend/.venv "backend/.venv.$(date +%s).bak"
-    fi
+	then
+		mv backend/.venv "backend/.venv.$(date +%s).bak"
+	fi
 fi
 
 if [ ! -x backend/.venv/bin/python ]; then
-    "$PYTHON_BIN" -m venv backend/.venv
+	"$PYTHON_BIN" -m venv backend/.venv
 fi
 
-backend/.venv/bin/python -m pip install -r backend/requirements.txt
+if ! backend/.venv/bin/python -m pip install -r backend/requirements.txt; then
+	echo "Could not install the backend dependencies."
+	exit 1
+fi
 
 # Install frontend dependencies
 echo "Installing frontend dependencies..."
-cd frontend && npm install 2>/dev/null
-cd ..
+if ! npm install --prefix frontend; then
+	echo "Could not install the frontend dependencies."
+	exit 1
+fi
 
 # Start backend in background
 echo "Starting backend server (localhost:8443)..."

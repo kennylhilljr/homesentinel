@@ -135,6 +135,7 @@ def _enrich_alert(alert: dict) -> dict:
 # Event Endpoints
 # ─────────────────────────────────────────────────────────────────────────────
 
+
 @router.get("", response_model=EventListResponse)
 def get_events(
     device_id: Optional[str] = Query(None, description="Filter by device ID"),
@@ -196,77 +197,10 @@ def get_events(
         raise HTTPException(status_code=500, detail=f"Failed to retrieve events: {str(e)}")
 
 
-@router.get("/{device_id}", response_model=EventListResponse)
-def get_device_events(
-    device_id: str,
-    event_type: Optional[str] = Query(None, description="Filter by event type"),
-    start_date: Optional[str] = Query(None, description="Start date in ISO format"),
-    end_date: Optional[str] = Query(None, description="End date in ISO format"),
-    limit: int = Query(100, ge=1, le=1000),
-    offset: int = Query(0, ge=0)
-):
-    """
-    Retrieve events for a specific device.
-
-    Parameters:
-    - device_id: UUID of the device
-    - event_type: Optional filter by event type
-    - start_date: Optional filter events from this date
-    - end_date: Optional filter events until this date
-    - limit: Maximum number of events to return
-    - offset: Number of events to skip for pagination
-
-    Returns:
-    - List of events for the device with enriched device information
-    """
-    if not event_service:
-        raise HTTPException(status_code=503, detail="Event service not initialized")
-
-    try:
-        # Verify device exists
-        if device_repo:
-            device = device_repo.get_by_id(device_id)
-            if not device:
-                raise HTTPException(status_code=404, detail=f"Device {device_id} not found")
-
-        # Get events
-        events = event_service.get_events(
-            device_id=device_id,
-            event_type=event_type,
-            start_date=start_date,
-            end_date=end_date,
-            limit=limit,
-            offset=offset
-        )
-
-        # Enrich events
-        enriched_events = [_enrich_event(event) for event in events]
-
-        # Get total count
-        total = event_service.get_event_count(
-            device_id=device_id,
-            event_type=event_type,
-            start_date=start_date,
-            end_date=end_date
-        )
-
-        return EventListResponse(
-            events=enriched_events,
-            total=total,
-            limit=limit,
-            offset=offset
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error retrieving events for device {device_id}: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to retrieve events: {str(e)}")
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 # Alert Endpoints
 # ─────────────────────────────────────────────────────────────────────────────
+
 
 @router.get("/alerts", response_model=AlertListResponse)
 def get_alerts(
@@ -498,3 +432,74 @@ def get_event_stats():
     except Exception as e:
         logger.error(f"Error retrieving event stats: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to retrieve stats: {str(e)}")
+
+
+# Keep this route last. Routes match in order, so any fixed path below it, such as
+# /alerts or /stats, would be read as a device id.
+@router.get("/{device_id}", response_model=EventListResponse)
+def get_device_events(
+    device_id: str,
+    event_type: Optional[str] = Query(None, description="Filter by event type"),
+    start_date: Optional[str] = Query(None, description="Start date in ISO format"),
+    end_date: Optional[str] = Query(None, description="End date in ISO format"),
+    limit: int = Query(100, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
+):
+    """
+    Retrieve events for a specific device.
+
+    Parameters:
+    - device_id: UUID of the device
+    - event_type: Optional filter by event type
+    - start_date: Optional filter events from this date
+    - end_date: Optional filter events until this date
+    - limit: Maximum number of events to return
+    - offset: Number of events to skip for pagination
+
+    Returns:
+    - List of events for the device with enriched device information
+    """
+    if not event_service:
+        raise HTTPException(status_code=503, detail="Event service not initialized")
+
+    try:
+        # Verify device exists
+        if device_repo:
+            device = device_repo.get_by_id(device_id)
+            if not device:
+                raise HTTPException(
+                    status_code=404, detail=f"Device {device_id} not found"
+                )
+
+        # Get events
+        events = event_service.get_events(
+            device_id=device_id,
+            event_type=event_type,
+            start_date=start_date,
+            end_date=end_date,
+            limit=limit,
+            offset=offset,
+        )
+
+        # Enrich events
+        enriched_events = [_enrich_event(event) for event in events]
+
+        # Get total count
+        total = event_service.get_event_count(
+            device_id=device_id,
+            event_type=event_type,
+            start_date=start_date,
+            end_date=end_date,
+        )
+
+        return EventListResponse(
+            events=enriched_events, total=total, limit=limit, offset=offset
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error retrieving events for device {device_id}: {e}")
+        raise HTTPException(
+            status_code=500, detail=f"Failed to retrieve events: {str(e)}"
+        )

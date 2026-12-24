@@ -238,7 +238,7 @@ def auto_name_deco_nodes() -> Dict[str, Any]:
             if not node_mac_raw or not node_name:
                 continue
 
-            # Normalize MAC: "E4FAC45699FC" -> "e4:fa:c4:56:99:fc"
+            # Normalize MAC: "00005E005301" -> "00:00:5e:00:53:01"
             mac_clean = node_mac_raw.lower().replace("-", "").replace(":", "")
             if len(mac_clean) == 12:
                 normalized = ":".join(mac_clean[i:i+2] for i in range(0, 12, 2))
@@ -301,7 +301,7 @@ def import_deco_client_names() -> Dict[str, Any]:
     """Import client names from local Deco API into network device records.
 
     Fetches the client list from the local Deco API (which has device names like
-    "Alarm Backyard", "LeosRokuTV", etc.), matches by MAC address, and updates
+    "Hall Lamp", "Office Printer", etc.), matches by MAC address, and updates
     network_devices.friendly_name for unnamed devices.
     """
     if deco_service is None:

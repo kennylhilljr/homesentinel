@@ -138,7 +138,9 @@ class DecoClient:
     """
 
     DEFAULT_CLOUD_ENDPOINT = "https://wap.tplinkcloud.com"
-    DEFAULT_LOCAL_ENDPOINT = "http://192.168.12.188"
+    # No guessed address: a local login sends the TP-Link password to whatever
+    # answers, so it happens only at an address the owner configured.
+    DEFAULT_LOCAL_ENDPOINT = ""
 
     TOKEN_REFRESH_MARGIN = 300  # 5 minutes
     SESSION_TIMEOUT = 3600  # 1 hour
@@ -151,7 +153,7 @@ class DecoClient:
         verify_ssl: bool = True,
     ):
         self.cloud_endpoint = cloud_endpoint or self.DEFAULT_CLOUD_ENDPOINT
-        self.local_endpoint = local_endpoint or self.DEFAULT_LOCAL_ENDPOINT
+        self.local_endpoint = local_endpoint or os.getenv("DECO_LOCAL_ENDPOINT", "")
         self.use_cloud = use_cloud
         self.active_endpoint = self.cloud_endpoint if use_cloud else self.local_endpoint
 
@@ -308,6 +310,11 @@ class DecoClient:
                 "pycryptodome is required for local Deco API. Install with: pip install pycryptodome"
             )
 
+        if not self.local_endpoint:
+            raise APIConnectionError(
+                "No Deco local address configured, so no password was sent. "
+                "Set DECO_LOCAL_ENDPOINT to the main Deco's address."
+            )
         host = self.local_endpoint.rstrip("/")
         self._encryption = DecoEncryption()
 

@@ -7,6 +7,8 @@ Used by install-macos-runtime.sh. Nothing that already exists is ever overwritte
         Fill what DATA lacks from the installed app, then from the source checkout.
     macos_state.py import FOLDER DATA
         Take the state of another HomeSentinel folder. Refuses if DATA has a database.
+    macos_state.py backup DATA FOLDER
+        Copy the database to FOLDER before an upgrade changes it.
 """
 
 import os
@@ -107,6 +109,9 @@ def main(argv: list) -> None:
         adopt(Path(argv[1]), Path(argv[2]), Path(argv[3]))
     elif len(argv) == 3 and argv[0] == "import":
         import_state(Path(argv[1]), Path(argv[2]))
+    elif len(argv) == 3 and argv[0] == "backup":
+        if (Path(argv[1]) / DATABASE).is_file():
+            _copy_database(Path(argv[1]) / DATABASE, Path(argv[2]) / DATABASE)
     else:
         raise SystemExit(__doc__)
 

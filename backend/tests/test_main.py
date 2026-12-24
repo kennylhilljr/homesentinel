@@ -60,6 +60,7 @@ class TestHealthCheckEndpoints:
     def test_root_health_check(self, client, monkeypatch, tmp_path):
         """Test root health check endpoint (no frontend build present)"""
         import main
+
         monkeypatch.setattr(main, "_FRONTEND_BUILD", tmp_path / "no-build")
         response = client.get("/")
         assert response.status_code == 200
@@ -126,18 +127,23 @@ class TestCORSConfiguration:
     """Test suite for CORS configuration"""
 
     def test_cors_headers_present(self, client):
-        """Test that CORS headers are present in response"""
-        response = client.options("/api/health")
-        # CORS headers might be in response for preflight requests
-        assert response.status_code in [200, 405]  # 405 is expected for OPTIONS on non-CORS endpoints
+        """Test that a preflight request from the dashboard is answered with CORS headers"""
+        response = client.options(
+            "/api/devices/device-1",
+            headers={
+                "Origin": "http://localhost:2026",
+                "Access-Control-Request-Method": "PUT",
+            },
+        )
+        assert response.status_code == 200
+        assert (
+            response.headers["access-control-allow-origin"] == "http://localhost:2026"
+        )
+        assert "PUT" in response.headers["access-control-allow-methods"]
 
     def test_api_endpoints_accessible(self, client):
         """Test that API endpoints are accessible (no CORS blocking)"""
-        endpoints = [
-            "/",
-            "/api/health",
-            "/api/devices"
-        ]
+        endpoints = ["/", "/api/health", "/api/devices"]
         for endpoint in endpoints:
             response = client.get(endpoint)
             assert response.status_code == 200, f"Endpoint {endpoint} failed"
@@ -215,18 +221,20 @@ class TestCrossOriginRequests:
     def test_cors_localhost_2026(self, client):
         """Test CORS allows localhost:2026"""
         response = client.get(
-            "/api/health",
-            headers={"Origin": "http://localhost:2026"}
+            "/api/health", headers={"Origin": "http://localhost:2026"}
         )
         assert response.status_code == 200
+        assert (
+            response.headers["access-control-allow-origin"] == "http://localhost:2026"
+        )
 
     def test_cors_https_localhost_2026(self, client):
-        """Test CORS allows https://localhost:2026"""
+        """https://localhost:2026 is not in the default list, so a page there reads nothing"""
         response = client.get(
-            "/api/health",
-            headers={"Origin": "https://localhost:2026"}
+            "/api/health", headers={"Origin": "https://localhost:2026"}
         )
         assert response.status_code == 200
+        assert "access-control-allow-origin" not in response.headers
 
 
 class TestPollingConfigEndpoints:
