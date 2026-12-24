@@ -327,17 +327,13 @@ def get_deco_status() -> Dict[str, Any]:
         }
 
     has_credentials = bool(deco_client.username and deco_client.password)
-    # Only an address somebody chose, so that saving the form does not store a default.
-    local = deco_client.local_endpoint
-    if local == deco_client.DEFAULT_LOCAL_ENDPOINT:
-        local = None
     return {
         **availability.status(deco_client.active_endpoint, deco_client.local_endpoint),
         "configured": has_credentials,
         "authenticated": deco_client.is_authenticated(),
         "mode": "cloud" if deco_client.use_cloud else "local",
         "endpoint": deco_client.active_endpoint,
-        "local_endpoint": local or None,
+        "local_endpoint": deco_client.local_endpoint or None,
         "username": deco_client.username if has_credentials else None,
     }
 

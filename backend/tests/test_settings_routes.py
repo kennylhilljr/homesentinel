@@ -106,6 +106,24 @@ def test_status_does_not_offer_a_default_address(client):
     assert client.get("/api/settings/deco/status").json()["local_endpoint"] is None
 
 
+def test_status_shows_the_saved_address(client):
+    body = {**LOGIN, "mode": "local", "local_endpoint": "http://192.168.12.188"}
+    client.post("/api/settings/deco/credentials", json=body)
+    status = client.get("/api/settings/deco/status").json()
+    assert status["local_endpoint"] == "http://192.168.12.188"
+
+
+@pytest.mark.parametrize("read", ["get_client_list_local", "get_topology_local"])
+def test_without_an_address_the_password_goes_nowhere(client, monkeypatch, read):
+    sent = MagicMock()
+    monkeypatch.setattr(requests.Session, "request", sent)
+    body = {**LOGIN, "mode": "cloud", "local_endpoint": None}
+    client.post("/api/settings/deco/credentials", json=body)
+    with pytest.raises(APIConnectionError, match="No Deco local address"):
+        getattr(settings_routes.deco_client, read)()
+    sent.assert_not_called()
+
+
 def test_a_local_test_without_an_address_sends_nothing(client, monkeypatch):
     login = MagicMock()
     monkeypatch.setattr(DecoClient, "authenticate", login)
