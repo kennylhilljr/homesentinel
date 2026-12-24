@@ -13,7 +13,13 @@ import requests
 from db import Database
 from services import deco_client as deco
 from services import polling_service
-from services.alarm_com_client import AlarmComAuthError, AlarmComClient
+from services.alarm_com_client import (
+    MAX_AUTH_RETRY_SECONDS as MAX_AUTH,
+    MAX_ERROR_RETRY_SECONDS as MAX_ERROR,
+    AlarmComAPIError,
+    AlarmComAuthError,
+    AlarmComClient,
+)
 from services.device_scanner import (
     SOURCE_FAILURE_GRACE_SCANS,
     DeviceInfo,
@@ -120,20 +126,51 @@ def test_a_device_leaves_at_once_when_the_sources_that_saw_it_work(scanner):
     assert scanner.get_device_by_mac("aa:bb:cc:00:00:03")["status"] == "offline"
 
 
-def test_a_failed_alert_write_is_tried_again(scanner, events, monkeypatch):
+def _offline_records(events, scanner):
+    device_id = scanner.get_device_by_mac(ARP_MAC)["device_id"]
+    return (
+        [e["event_type"] for e in events.get_events(device_id=device_id)].count(
+            "disconnected"
+        ),
+        [a["alert_type"] for a in events.get_alerts(device_id=device_id)].count(
+            "device_offline"
+        ),
+    )
+
+
+def _lose_the_first_device(scanner):
     scanner.scan_and_update(SUBNET)
     scanner.arp_scanner.scan_subnet.return_value = [
         DeviceInfo(DECO_MAC, "192.168.1.20")
     ]
+
+
+def test_a_failed_alert_write_is_tried_again(scanner, events, monkeypatch):
+    _lose_the_first_device(scanner)
     with monkeypatch.context() as broken:
         broken.setattr(events, "create_alert", mock.Mock(side_effect=OSError("full")))
-        scanner.scan_and_update(SUBNET)
+        for _ in range(3):
+            scanner.scan_and_update(SUBNET)
     assert scanner.get_device_by_mac(ARP_MAC)["status"] == "online"
+    assert _offline_records(events, scanner) == (0, 0)
 
     scanner.scan_and_update(SUBNET)
-    device_id = scanner.get_device_by_mac(ARP_MAC)["device_id"]
-    alerts = events.get_alerts(device_id=device_id)
-    assert "device_offline" in [a["alert_type"] for a in alerts]
+    assert scanner.get_device_by_mac(ARP_MAC)["status"] == "offline"
+    assert _offline_records(events, scanner) == (1, 1)
+
+
+def test_a_failed_status_change_saves_no_event_or_alert(scanner, events, monkeypatch):
+    _lose_the_first_device(scanner)
+    with monkeypatch.context() as broken:
+        broken.setattr(
+            scanner.device_repo, "mark_offline", mock.Mock(side_effect=OSError("full"))
+        )
+        assert "full" in scanner.scan_and_update(SUBNET)["error"]
+    assert scanner.get_device_by_mac(ARP_MAC)["status"] == "online"
+    assert _offline_records(events, scanner) == (0, 0)
+
+    scanner.scan_and_update(SUBNET)
+    assert _offline_records(events, scanner) == (1, 1)
 
 
 def test_a_scan_keeps_the_name_the_user_gave(scanner):
@@ -336,14 +373,19 @@ def test_stale_per_node_clients_expire(monkeypatch):
     assert client._clients_from_node_topology() == []
 
 
-def test_alarm_com_reads_do_not_restart_a_login(monkeypatch):
-    logins = []
+class _OtpRequired(Exception):
+    pass
 
-    class OtpRequired(Exception):
-        pass
 
-    class Failed(Exception):
-        pass
+class _AuthenticationFailed(Exception):
+    pass
+
+
+@pytest.fixture
+def alarm(monkeypatch):
+    """A client over a fake library. `outcomes` is what each login raises in
+    turn, the last one repeating; `logins` counts the attempts."""
+    logins, outcomes = [], []
 
     class Controller:
         def __init__(self, **kwargs):
@@ -351,23 +393,76 @@ def test_alarm_com_reads_do_not_restart_a_login(monkeypatch):
 
         async def async_login(self):
             logins.append(1)
-            raise OtpRequired()
+            raise outcomes[min(len(logins), len(outcomes)) - 1]
 
     package = types.ModuleType("pyalarmdotcomajax")
     package.AlarmController = Controller
     exceptions = types.ModuleType("pyalarmdotcomajax.exceptions")
-    exceptions.AuthenticationFailed = Failed
-    exceptions.OtpRequired = OtpRequired
+    exceptions.AuthenticationFailed = _AuthenticationFailed
+    exceptions.OtpRequired = _OtpRequired
     monkeypatch.setitem(sys.modules, "pyalarmdotcomajax", package)
     monkeypatch.setitem(sys.modules, "pyalarmdotcomajax.exceptions", exceptions)
+    client = AlarmComClient()
+    client.set_credentials("user@example.com", "test-password")
+    client._ensure_session = mock.AsyncMock()
+    return client, outcomes, logins
 
-    async def run():
-        client = AlarmComClient()
-        client.set_credentials("user@example.com", "test-password")
-        client._ensure_session = mock.AsyncMock()
-        for _ in range(3):
-            with pytest.raises(AlarmComAuthError):
-                await client._ensure_logged_in()
 
-    asyncio.run(run())
+def _read(client):
+    """The error a background read raises."""
+    with pytest.raises((AlarmComAuthError, AlarmComAPIError)) as error:
+        asyncio.run(client._ensure_logged_in())
+    return error.value
+
+
+def test_alarm_com_reads_do_not_restart_a_login(alarm):
+    client, outcomes, logins = alarm
+    outcomes.append(_OtpRequired())
+    for _ in range(3):
+        _read(client)
     assert len(logins) == 1
+
+
+@pytest.mark.parametrize(
+    "failure, kind, longest",
+    [
+        (_AuthenticationFailed("bad password"), AlarmComAuthError, MAX_AUTH),
+        (OSError("network down"), AlarmComAPIError, MAX_ERROR),
+    ],
+)
+def test_alarm_com_backoff(alarm, failure, kind, longest):
+    client, outcomes, logins = alarm
+    outcomes.append(failure)
+    first = _read(client)
+
+    waiting = _read(client)
+    assert len(logins) == 1
+    assert type(first) is type(waiting) is kind
+    assert str(failure) in str(waiting) and "trying again in 60s" in str(waiting)
+    assert waiting.__cause__.__cause__ is failure
+
+    client._retry_at = 0.0  # the wait has passed
+    _read(client)
+    assert len(logins) == 2
+
+    with pytest.raises(kind):
+        asyncio.run(client.login())  # asked for by the user, so no wait
+    assert len(logins) == 3
+
+    for _ in range(10):
+        client._retry_at = 0.0
+        _read(client)
+    assert f"trying again in {longest}s" in str(_read(client))
+
+
+def test_a_failed_login_after_a_code_request_does_not_stay_pending(alarm):
+    client, outcomes, logins = alarm
+    outcomes.extend([_OtpRequired(), OSError("network down")])
+    _read(client)
+    with pytest.raises(AlarmComAPIError):
+        asyncio.run(client.login())
+
+    assert "network down" in str(_read(client))
+    client._retry_at = 0.0
+    _read(client)
+    assert len(logins) == 3

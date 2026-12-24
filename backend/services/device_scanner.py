@@ -23,6 +23,10 @@ logger = logging.getLogger(__name__)
 SOURCE_FAILURE_GRACE_SCANS = 10
 
 
+class _EventNotSaved(Exception):
+    """Undoes a status change whose event or alert could not be written."""
+
+
 @dataclass
 class DeviceInfo:
     """Information about a discovered device"""
@@ -1082,15 +1086,19 @@ class NetworkDeviceService:
                 if device['mac_address'] not in online_macs:
                     if self._keep_online(device['mac_address'], failed):
                         continue
-                    # Alert before the status change: if either write fails, the
-                    # device stays online and the next scan tries again.
-                    if not self._record_device_event(
-                        device['device_id'],
-                        'disconnected',
-                        f"Device went offline (was {device.get('friendly_name') or device.get('mac_address')})"
-                    ):
+                    # Event, alert and status are saved together: if one fails,
+                    # the device stays online and the next scan tries again.
+                    try:
+                        with self.db.transaction():
+                            if not self._record_device_event(
+                                device['device_id'],
+                                'disconnected',
+                                f"Device went offline (was {device.get('friendly_name') or device.get('mac_address')})"
+                            ):
+                                raise _EventNotSaved
+                            self.mark_offline(device['device_id'])
+                    except _EventNotSaved:
                         continue
-                    self.mark_offline(device['device_id'])
                     devices_now_offline.append(device)
                     scan_results['devices_offline'] += 1
 

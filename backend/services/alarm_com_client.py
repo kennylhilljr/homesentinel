@@ -5,6 +5,7 @@ Alarm.com API client for HomeSentinel.
 """
 
 import asyncio
+import math
 import time
 import logging
 import os
@@ -13,6 +14,11 @@ from typing import Any, Dict, List, Optional
 import aiohttp
 
 logger = logging.getLogger(__name__)
+
+# Longest wait before a read logs in again. Rejected sign-ins back off far, so
+# the account is not locked; an outage or network fault clears much sooner.
+MAX_AUTH_RETRY_SECONDS = 3600
+MAX_ERROR_RETRY_SECONDS = 300
 
 
 class AlarmComAuthError(Exception):
@@ -50,6 +56,7 @@ class AlarmComClient:
         self._otp_pending = False  # a new login would discard the code being entered
         self._login_failures = 0
         self._retry_at = 0.0
+        self._last_error: Optional[Exception] = None
 
     def set_credentials(self, username: str, password: str, two_factor_cookie: str = ""):
         """Update credentials and reset session."""
@@ -90,6 +97,7 @@ class AlarmComClient:
             )
 
         await self._ensure_session()
+        self._otp_pending = False  # this attempt replaces any code being entered
         self._controller = AlarmController(
             username=self.username,
             password=self.password,
@@ -113,17 +121,20 @@ class AlarmComClient:
             }
         except AuthenticationFailed as e:
             self._logged_in = False
-            self._delay_next_login()
-            raise AlarmComAuthError(f"Login failed: {e}")
+            error = AlarmComAuthError(f"Login failed: {e}")
+            self._delay_next_login(error, MAX_AUTH_RETRY_SECONDS)
+            raise error from e
         except Exception as e:
             self._logged_in = False
-            self._delay_next_login()
-            raise AlarmComAPIError(f"Login error: {e}")
+            error = AlarmComAPIError(f"Login error: {e}")
+            self._delay_next_login(error, MAX_ERROR_RETRY_SECONDS)
+            raise error from e
 
-    def _delay_next_login(self):
+    def _delay_next_login(self, error: Exception, longest: int):
         """Wait longer after each failure before a read logs in again."""
         self._login_failures += 1
-        self._retry_at = time.monotonic() + min(60 * 2 ** (self._login_failures - 1), 3600)
+        self._last_error = error
+        self._retry_at = time.monotonic() + min(60 * 2 ** (self._login_failures - 1), longest)
 
     async def request_otp(self, method: str = "app") -> Dict[str, Any]:
         """Request OTP code via specified method (app, email, sms)."""
@@ -178,8 +189,10 @@ class AlarmComClient:
                 return
             if self._otp_pending:
                 raise AlarmComAuthError("2FA required, complete the code entry first")
-            if time.monotonic() < self._retry_at:
-                raise AlarmComAuthError("The last login failed; trying again later")
+            wait = self._retry_at - time.monotonic()
+            if wait > 0:
+                last = self._last_error
+                raise type(last)(f"{last}; trying again in {math.ceil(wait)}s") from last
             result = await self._login()
             if result.get("otp_required"):
                 raise AlarmComAuthError("2FA required — complete OTP flow first")

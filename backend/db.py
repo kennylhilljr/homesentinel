@@ -20,6 +20,16 @@ DB_PATH = os.getenv("DB_PATH", os.path.join(_SCRIPT_DIR, "homesentinel.db"))
 MIGRATIONS_PATH = os.path.join(_SCRIPT_DIR, "migrations")
 
 
+class _Connection(sqlite3.Connection):
+    """A connection whose commit() waits while Database.transaction() is open."""
+
+    held = 0
+
+    def commit(self):
+        if not self.held:
+            super().commit()
+
+
 class Database:
     """Database connection and management class.
 
@@ -47,7 +57,7 @@ class Database:
         """Initialize database connection"""
         try:
             # Use check_same_thread=False for thread-safe operation with async
-            self.connection = sqlite3.connect(self.db_path, check_same_thread=False)
+            self.connection = sqlite3.connect(self.db_path, check_same_thread=False, factory=_Connection)
             self.connection.row_factory = sqlite3.Row
             # Enable foreign keys
             self.connection.execute("PRAGMA foreign_keys = ON")
@@ -84,6 +94,21 @@ class Database:
             except sqlite3.Error as e:
                 logger.error(f"Database error: {e}")
                 raise
+
+    @contextmanager
+    def transaction(self):
+        """Save every write made inside the block together, or none of them,
+        including writes by methods that commit on their own."""
+        with self.get_connection() as conn:
+            conn.held += 1
+            try:
+                yield conn
+            except BaseException:
+                conn.rollback()
+                raise
+            finally:
+                conn.held -= 1
+            conn.commit()
 
     @contextmanager
     def write_connection(self):
