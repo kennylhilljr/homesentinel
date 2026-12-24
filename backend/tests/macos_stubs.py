@@ -9,7 +9,11 @@ mkdir -p "$HOME/loaded"
 echo "$*" >> "$HOME/launchctl.log"
 last="${@: -1}"
 case "$1" in
-  bootstrap) [ -f "$3" ] || exit 5; touch "$HOME/loaded/$(basename "$3" .plist)" ;;
+  bootstrap) [ -f "$3" ] || exit 5
+             # Still stopping: a test sets how many attempts fail.
+             busy=$(cat "$HOME/busy" 2>/dev/null || echo 0)
+             if [ "$busy" -gt 0 ]; then echo $((busy - 1)) > "$HOME/busy"; exit 5; fi
+             touch "$HOME/loaded/$(basename "$3" .plist)" ;;
   bootout) [ -f "$HOME/loaded/${last##*/}" ] || exit 3; rm "$HOME/loaded/${last##*/}" ;;
   print) [ -f "$HOME/loaded/${last##*/}" ] || exit 113
          echo "	pid = $(cat "$HOME/pid" 2>/dev/null || echo 4242)" ;;

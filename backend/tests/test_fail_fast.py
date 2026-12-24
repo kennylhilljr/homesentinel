@@ -42,12 +42,14 @@ def clock(monkeypatch):
 @pytest.fixture
 def network(monkeypatch):
     """Replace the socket layer: record the timeout of every attempt, then fail or answer."""
-    state = types.SimpleNamespace(timeouts=[], fail=True)
+    state = types.SimpleNamespace(
+        timeouts=[], fail=True, error=requests.exceptions.ConnectTimeout
+    )
 
     def send(adapter, request, **kwargs):
         state.timeouts.append(kwargs.get("timeout"))
         if state.fail:
-            raise requests.exceptions.ConnectTimeout("no answer")
+            raise state.error("no answer")
         response = requests.Response()
         response.status_code = 200
         response.request = request
@@ -111,6 +113,30 @@ def test_a_success_between_failures_resets_the_count(network, clock):
     assert availability.status(URL)["available"]
 
 
+def test_a_slow_device_is_not_treated_as_unreachable(network, clock):
+    network.error = requests.exceptions.ReadTimeout
+    session = ChesterClient()._session
+    for _ in range(4):
+        with pytest.raises(requests.exceptions.ReadTimeout):
+            session.post(URL, timeout=10)
+    assert len(network.timeouts) == 4
+    assert availability.status(URL)["available"]
+
+
+def test_cloud_mode_reports_an_unreachable_router(network, clock, monkeypatch):
+    client = DecoClient(local_endpoint="http://192.0.2.10", use_cloud=True)
+    monkeypatch.setattr(settings_routes, "deco_client", client)
+    monkeypatch.setattr(deco_routes, "deco_service", DecoService(deco_client=client))
+    assert settings_routes.get_deco_status()["available"] is True
+    _fail(client._http_session, availability.FAILURE_THRESHOLD)
+    assert settings_routes.get_deco_status()["available"] is False
+    request = types.SimpleNamespace(url=types.SimpleNamespace(path="/api/deco/nodes"))
+    answer = asyncio.run(
+        main.report_unavailable_integration(request, main.StarletteHTTPException(500))
+    )
+    assert answer.status_code == 503
+
+
 def test_cool_down_is_per_host(network, clock):
     _fail(ChesterClient()._session, 3)
     assert not availability.status(URL)["available"]
@@ -123,7 +149,7 @@ def test_deco_does_not_retry_a_connection_failure():
         ._http_session.get_adapter(URL)
         .max_retries
     )
-    assert retry.connect == 0 and retry.read == 0 and retry.total <= 1
+    assert retry.connect == 0 and retry.read is False and retry.total <= 1
     assert (
         not retry.respect_retry_after_header
     )  # the router must not choose how long we sleep

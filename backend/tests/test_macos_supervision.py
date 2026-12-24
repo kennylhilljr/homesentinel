@@ -305,6 +305,7 @@ def test_rollback_removes_the_watchdog_and_restores_the_old_agents(mac):
         (mac.agents / f"{label}.plist").write_text(f"old {label}")
     assert mac.install().returncode == 0
 
+    (mac.home / "busy").write_text("2")  # the old service is still stopping
     result = mac.run("scripts/rollback-macos-runtime.sh")
 
     assert result.returncode == 0, result.stderr
