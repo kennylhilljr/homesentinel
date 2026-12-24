@@ -14,8 +14,12 @@ case "$1" in
              busy=$(cat "$HOME/busy" 2>/dev/null || echo 0)
              if [ "$busy" -gt 0 ]; then echo $((busy - 1)) > "$HOME/busy"; exit 5; fi
              touch "$HOME/loaded/$(basename "$3" .plist)" ;;
-  bootout) [ -f "$HOME/loaded/${last##*/}" ] || exit 3; rm "$HOME/loaded/${last##*/}" ;;
-  print) [ -f "$HOME/loaded/${last##*/}" ] || exit 113
+  bootout) [ -f "$HOME/loaded/${last##*/}" ] || exit 3; rm "$HOME/loaded/${last##*/}"
+           # A test sets for how many checks a stopping agent is still there.
+           cp "$HOME/linger" "$HOME/stopping-${last##*/}" 2>/dev/null || true ;;
+  print) left=$(cat "$HOME/stopping-${last##*/}" 2>/dev/null || echo 0)
+         if [ "$left" -gt 0 ]; then echo $((left - 1)) > "$HOME/stopping-${last##*/}"; exit 0; fi
+         [ -f "$HOME/loaded/${last##*/}" ] || exit 113
          echo "	pid = $(cat "$HOME/pid" 2>/dev/null || echo 4242)" ;;
   kickstart) [ -f "$HOME/loaded/${last##*/}" ] || exit 113 ;;
   list) ls "$HOME/loaded" ;;

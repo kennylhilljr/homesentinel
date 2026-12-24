@@ -45,8 +45,8 @@ def test_installed_backend_uses_external_database_and_logs():
 def test_service_control_script_is_allowlisted_and_never_accepts_a_pid():
     controller = (PROJECT_ROOT / "scripts" / "control-macos-service.sh").read_text()
 
-    assert 'backend|frontend' in controller
-    assert 'restart|stop' in controller
+    assert "backend|frontend" in controller
+    assert "restart|stop" in controller
     assert "launchctl kickstart" in controller
     assert "launchctl bootout" in controller
     assert "kill -9" not in controller
@@ -87,7 +87,9 @@ def _write_fake_python(path, version):
     path.parent.mkdir(parents=True, exist_ok=True)
     version_tuple = tuple(int(part) for part in version.split("."))
     path.write_text(
-        FAKE_PYTHON.format(version=version, version_tuple=version_tuple, real=sys.executable)
+        FAKE_PYTHON.format(
+            version=version, version_tuple=version_tuple, real=sys.executable
+        )
     )
     path.chmod(0o755)
 
@@ -133,20 +135,32 @@ def test_installer_rejects_python_older_than_311(tmp_path):
 
 
 def test_installer_recreates_runtime_venv_built_with_old_python(tmp_path):
-    runtime_root = tmp_path / "home" / "Library" / "Application Support" / "HomeSentinel"
+    runtime_root = (
+        tmp_path / "home" / "Library" / "Application Support" / "HomeSentinel"
+    )
     _write_fake_python(runtime_root / "venv" / "bin" / "python", "3.10")
 
     _, result = _run_installer(tmp_path, "3.11")
 
-    assert (runtime_root / "venv" / "created-by").read_text().strip() == "3.11"
-    backups = list(runtime_root.glob("venv.*.bak"))
-    assert len(backups) == 1
-    assert (backups[0] / "bin" / "python").exists()
-    assert not (tmp_path / "home" / "Library" / "LaunchAgents" / "com.homesentinel.backend.plist").exists()
+    # The npm step fails, so the installed environment must still be the old one.
+    assert result.returncode != 0
+    assert "The installed version was not changed" in result.stderr
+    assert (runtime_root / "venv.new" / "created-by").read_text().strip() == "3.11"
+    assert (runtime_root / "venv" / "bin" / "python").exists()
+    assert not (runtime_root / "venv" / "created-by").exists()
+    assert not (
+        tmp_path
+        / "home"
+        / "Library"
+        / "LaunchAgents"
+        / "com.homesentinel.backend.plist"
+    ).exists()
 
 
 def test_installer_keeps_runtime_venv_built_with_supported_python(tmp_path):
-    runtime_root = tmp_path / "home" / "Library" / "Application Support" / "HomeSentinel"
+    runtime_root = (
+        tmp_path / "home" / "Library" / "Application Support" / "HomeSentinel"
+    )
     _write_fake_python(runtime_root / "venv" / "bin" / "python", "3.11")
 
     _, result = _run_installer(tmp_path, "3.11")
@@ -156,11 +170,13 @@ def test_installer_keeps_runtime_venv_built_with_supported_python(tmp_path):
 
 
 def test_installer_recreates_runtime_venv_with_dangling_python(tmp_path):
-    runtime_root = tmp_path / "home" / "Library" / "Application Support" / "HomeSentinel"
+    runtime_root = (
+        tmp_path / "home" / "Library" / "Application Support" / "HomeSentinel"
+    )
     (runtime_root / "venv" / "bin").mkdir(parents=True)
     (runtime_root / "venv" / "bin" / "python").symlink_to(tmp_path / "missing-python")
 
     _run_installer(tmp_path, "3.11")
 
-    assert (runtime_root / "venv" / "created-by").read_text().strip() == "3.11"
-    assert len(list(runtime_root.glob("venv.*.bak"))) == 1
+    assert (runtime_root / "venv.new" / "created-by").read_text().strip() == "3.11"
+    assert (runtime_root / "venv" / "bin" / "python").is_symlink()

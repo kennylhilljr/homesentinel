@@ -2,6 +2,9 @@
 # Usage: install-macos-runtime.sh [--import-state FOLDER]
 #   --import-state takes the database, credential key and certificates from another
 #   HomeSentinel folder. It refuses to replace a database that is already installed.
+#
+# The new version is built next to the installed one, which keeps running until the
+# build is done. The replaced program is kept with its launch agents for a rollback.
 set -euo pipefail
 
 IMPORT_FROM=""
@@ -15,11 +18,15 @@ fi
 SOURCE_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 RUNTIME_ROOT="$HOME/Library/Application Support/HomeSentinel"
 APP_ROOT="$RUNTIME_ROOT/app"
+VENV_ROOT="$RUNTIME_ROOT/venv"
+APP_NEW="$RUNTIME_ROOT/app.new"
+VENV_NEW="$RUNTIME_ROOT/venv.new"
+AGENTS_NEW="$RUNTIME_ROOT/agents.new"
 DATA_ROOT="$RUNTIME_ROOT/data"
 DATABASE_PATH="$RUNTIME_ROOT/data/homesentinel.db"
 LOG_ROOT="$HOME/Library/Logs/HomeSentinel"
 AGENT_ROOT="$HOME/Library/LaunchAgents"
-BACKUP_ROOT="$RUNTIME_ROOT/plist-backups/$(date +%Y%m%d-%H%M%S)"
+BACKUP_ROOT="$RUNTIME_ROOT/plist-backups/$(date +%Y%m%d-%H%M%S)-$$"
 BACKEND_LABEL="com.homesentinel.backend"
 WATCHDOG_LABEL="com.homesentinel.watchdog"
 # The Vite dev server of earlier installs; the backend now serves the dashboard.
@@ -69,21 +76,13 @@ if [ -n "$IMPORT_FROM" ]; then
 	"$PYTHON_BIN" "$SOURCE_ROOT/scripts/macos_state.py" import "$IMPORT_FROM" "$DATA_ROOT"
 fi
 
-mkdir -p "$APP_ROOT" "$DATA_ROOT" "$LOG_ROOT" "$AGENT_ROOT" "$BACKUP_ROOT"
+# Says what to do when the script stops early.
+RECOVER="The installed version was not changed."
+trap '[ "$?" -eq 0 ] || echo "Install failed. $RECOVER" >&2' EXIT
+
+mkdir -p "$DATA_ROOT" "$LOG_ROOT" "$AGENT_ROOT" "$APP_NEW" "$AGENTS_NEW"
 chmod 700 "$DATA_ROOT"
 
-for plist in "$BACKEND_PLIST" "$FRONTEND_PLIST" "$WATCHDOG_PLIST"; do
-	if [ -f "$plist" ]; then
-		cp -p "$plist" "$BACKUP_ROOT/"
-	fi
-done
-printf '%s\n' "$BACKUP_ROOT" >"$RUNTIME_ROOT/latest-plist-backup"
-
-# State belongs in the data folder, where an upgrade cannot delete it.
-"$PYTHON_BIN" "$SOURCE_ROOT/scripts/macos_state.py" adopt \
-	"$DATA_ROOT" "$APP_ROOT/backend" "$SOURCE_ROOT/backend"
-
-# The excluded files are also protected from --delete in the installed copy.
 rsync -a --delete \
 	--exclude='.git/' \
 	--exclude='.venv*/' \
@@ -93,28 +92,23 @@ rsync -a --delete \
 	--exclude='backend/certs/' \
 	--exclude='backend/logs/' \
 	--exclude='frontend/build/' \
-	"$SOURCE_ROOT/" "$APP_ROOT/"
+	"$SOURCE_ROOT/" "$APP_NEW/"
 
-if [ -e "$RUNTIME_ROOT/venv" ] && ! python_is_supported "$RUNTIME_ROOT/venv/bin/python" 2>/dev/null; then
-	mv "$RUNTIME_ROOT/venv" "$RUNTIME_ROOT/venv.$(date +%s).bak"
-fi
-if [ ! -x "$RUNTIME_ROOT/venv/bin/python" ]; then
-	"$PYTHON_BIN" -m venv "$RUNTIME_ROOT/venv"
-fi
-"$RUNTIME_ROOT/venv/bin/python" -m pip install -r "$APP_ROOT/backend/requirements.txt"
+"$PYTHON_BIN" -m venv "$VENV_NEW" --clear
+"$VENV_NEW/bin/python" -m pip install -r "$APP_NEW/backend/requirements.txt"
 npm_in_frontend() {
-	(cd "$APP_ROOT/frontend" && PATH="$(dirname "$NODE_BIN"):$PATH" "$NODE_BIN" "$(dirname "$NODE_BIN")/npm" "$@")
+	(cd "$APP_NEW/frontend" && PATH="$(dirname "$NODE_BIN"):$PATH" "$NODE_BIN" "$(dirname "$NODE_BIN")/npm" "$@")
 }
 npm_in_frontend ci
 npm_in_frontend run build
 
-cat >"$BACKEND_PLIST" <<EOF
+cat >"$AGENTS_NEW/$BACKEND_LABEL.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>$BACKEND_LABEL</string>
   <key>ProgramArguments</key><array>
-    <string>$RUNTIME_ROOT/venv/bin/python</string>
+    <string>$VENV_ROOT/bin/python</string>
     <string>$APP_ROOT/backend/main.py</string>
   </array>
   <key>WorkingDirectory</key><string>$APP_ROOT/backend</string>
@@ -134,7 +128,7 @@ cat >"$BACKEND_PLIST" <<EOF
 </dict></plist>
 EOF
 
-cat >"$WATCHDOG_PLIST" <<EOF
+cat >"$AGENTS_NEW/$WATCHDOG_LABEL.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -153,9 +147,19 @@ cat >"$WATCHDOG_PLIST" <<EOF
 </dict></plist>
 EOF
 
-plutil -lint "$BACKEND_PLIST" "$WATCHDOG_PLIST"
+plutil -lint "$AGENTS_NEW/$BACKEND_LABEL.plist" "$AGENTS_NEW/$WATCHDOG_LABEL.plist"
 
-# bootout returns before the service is gone, so an immediate bootstrap can fail.
+# Unload an agent and wait until it has really stopped.
+stop_agent() {
+	launchctl bootout "$USER_DOMAIN/$1" 2>/dev/null || true
+	for _ in $(seq 1 30); do
+		launchctl print "$USER_DOMAIN/$1" >/dev/null 2>&1 || return 0
+		sleep 1
+	done
+	echo "Could not stop $1" >&2
+	return 1
+}
+
 bootstrap_agent() {
 	for _ in 1 2 3 4 5 6 7 8 9; do
 		launchctl bootstrap "$USER_DOMAIN" "$1" 2>/dev/null && return 0
@@ -164,15 +168,63 @@ bootstrap_agent() {
 	launchctl bootstrap "$USER_DOMAIN" "$1"
 }
 
+healthy() {
+	curl -ksf -m 5 -o /dev/null "https://127.0.0.1:8443/api/health" ||
+		curl -sf -m 5 -o /dev/null "http://127.0.0.1:8443/api/health" ||
+		curl -sf -m 5 -o /dev/null "http://127.0.0.1:$UI_PORT/api/health"
+}
+
+wait_until_healthy() {
+	for _ in $(seq 1 45); do
+		healthy && return 0
+		sleep 2
+	done
+	echo "The new version does not answer. Its log: $LOG_ROOT/backend.stderr.log" >&2
+	return 1
+}
+
 # The watchdog goes first and comes back last.
-launchctl bootout "$USER_DOMAIN/$WATCHDOG_LABEL" 2>/dev/null || true
-launchctl bootout "$USER_DOMAIN/$FRONTEND_LABEL" 2>/dev/null || true
-launchctl bootout "$USER_DOMAIN/$BACKEND_LABEL" 2>/dev/null || true
+RECOVER="The installed version was not changed. Start it with: $SOURCE_ROOT/homesentinel-ctl.sh start"
+stop_agent "$WATCHDOG_LABEL"
+stop_agent "$FRONTEND_LABEL"
+stop_agent "$BACKEND_LABEL"
+
+# State belongs in the data folder, where an upgrade cannot replace it.
+"$PYTHON_BIN" "$SOURCE_ROOT/scripts/macos_state.py" adopt \
+	"$DATA_ROOT" "$APP_ROOT/backend" "$SOURCE_ROOT/backend"
+
+mkdir -p "$BACKUP_ROOT"
+chmod 700 "$BACKUP_ROOT"
+"$PYTHON_BIN" "$SOURCE_ROOT/scripts/macos_state.py" backup "$DATA_ROOT" "$BACKUP_ROOT"
+for plist in "$BACKEND_PLIST" "$FRONTEND_PLIST" "$WATCHDOG_PLIST"; do
+	if [ -f "$plist" ]; then
+		cp -p "$plist" "$BACKUP_ROOT/"
+	fi
+done
+# What an earlier version kept in its own folder is carried over as well.
+for state in "$APP_ROOT/backend/"{.credential_key,certs,logs,homesentinel.db*}; do
+	if [ -e "$state" ]; then
+		rsync -a "$state" "$APP_NEW/backend/"
+	fi
+done
+
+RECOVER="Go back to the previous version with: $SOURCE_ROOT/scripts/rollback-macos-runtime.sh"
+printf '%s\n' "$BACKUP_ROOT" >"$RUNTIME_ROOT/latest-plist-backup"
+if [ -e "$APP_ROOT" ]; then mv "$APP_ROOT" "$BACKUP_ROOT/app"; fi
+if [ -e "$VENV_ROOT" ]; then mv "$VENV_ROOT" "$BACKUP_ROOT/venv"; fi
+mv "$APP_NEW" "$APP_ROOT"
+mv "$VENV_NEW" "$VENV_ROOT"
+mv "$AGENTS_NEW/$BACKEND_LABEL.plist" "$BACKEND_PLIST"
+mv "$AGENTS_NEW/$WATCHDOG_LABEL.plist" "$WATCHDOG_PLIST"
 rm -f "$FRONTEND_PLIST"
-bootstrap_agent "$BACKEND_PLIST"
-bootstrap_agent "$WATCHDOG_PLIST"
+
+started=true
+bootstrap_agent "$BACKEND_PLIST" || started=false
+bootstrap_agent "$WATCHDOG_PLIST" || started=false
+[ "$started" = true ]
+wait_until_healthy
 
 echo "HomeSentinel runtime installed at: $RUNTIME_ROOT"
 echo "Dashboard: http://localhost:$UI_PORT"
-echo "Previous launch agents backed up at: $BACKUP_ROOT"
+echo "Previous version, launch agents and a copy of the database: $BACKUP_ROOT"
 echo "Rollback with: $SOURCE_ROOT/scripts/rollback-macos-runtime.sh"

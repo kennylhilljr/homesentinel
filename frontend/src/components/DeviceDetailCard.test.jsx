@@ -394,8 +394,12 @@ describe('DeviceDetailCard Component', () => {
     const saveButtons = screen.getAllByText('Save');
     fireEvent.click(saveButtons[0]);
 
+    // The card also loads presence history, so look for the save itself.
     await waitFor(() => {
-      expect(fetch).toHaveBeenCalled();
+      const save = fetch.mock.calls.find(([, options]) => options?.method === 'PUT');
+      expect(save).toBeDefined();
+      expect(String(save[0])).toMatch(/\/devices\/test-device-1$/);
+      expect(JSON.parse(save[1].body)).toEqual({ device_type: 'camera' });
     });
   });
 

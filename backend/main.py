@@ -4,7 +4,7 @@ HomeSentinel Backend - FastAPI Application
 Main entry point for the backend server
 """
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Query
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
@@ -13,22 +13,44 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 import uvicorn
 import os
 import signal
+import sqlite3
 import sys
+import time
 import logging
+from contextlib import closing
 from datetime import datetime, timezone
 from typing import Optional
 import asyncio
 from pathlib import Path
 
 # Setup logging
-logging.basicConfig(level=logging.INFO)
+_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+LOG_LEVEL = os.getenv("LOG_LEVEL", "").strip().upper() or "INFO"
+if LOG_LEVEL not in _LOG_LEVELS:
+    raise SystemExit(f"LOG_LEVEL must be one of {', '.join(_LOG_LEVELS)}")
+logging.basicConfig(level=LOG_LEVEL)
+# These log request addresses at DEBUG, and Deco and Chester put session tokens in them.
+for _name in ("urllib3", "httpx", "httpcore", "paramiko"):
+    logging.getLogger(_name).setLevel(max(logging.INFO, logging.getLogger().level))
 logger = logging.getLogger(__name__)
 
 # Import database and services
 from paths import state_path
-from ui_port import bind_ui_socket, serve_with_ui_port
-from db import Database, NetworkDeviceRepository, DeviceGroupRepository, DeviceGroupMemberRepository, DeviceEventRepository, DeviceAlertRepository
-from services import NetworkDeviceService, DeviceSearchService, EventService, availability
+from ui_port import serve_with_ui_port
+from db import (
+    Database,
+    NetworkDeviceRepository,
+    DeviceGroupRepository,
+    DeviceGroupMemberRepository,
+    DeviceEventRepository,
+    DeviceAlertRepository,
+)
+from services import (
+    NetworkDeviceService,
+    DeviceSearchService,
+    EventService,
+    availability,
+)
 from services.polling_service import PollingServiceManager
 from services.oui_service import OUIService
 from services.deco_service import DecoService
@@ -61,7 +83,7 @@ from pydantic import BaseModel
 app = FastAPI(
     title="HomeSentinel API",
     description="Home Network Monitor & Device Management Platform",
-    version="1.0.0"
+    version="1.0.0",
 )
 
 # 2026-03-12: API key auth middleware — checks X-API-Key header on /api/* if configured.
@@ -69,12 +91,17 @@ app = FastAPI(
 # handling OPTIONS preflight without auth blocking it).
 from middleware.auth import APIKeyAuthMiddleware
 from middleware import auth as auth_middleware_module
+from middleware.local_requests import LocalRequestMiddleware
+
 app.add_middleware(APIKeyAuthMiddleware)
 
 # 2026-03-12: CORS — default to localhost only. Wildcard "*" is dangerous because it allows
 # any website to make authenticated cross-origin requests to this API, potentially leaking
 # device data or triggering actions. Override via CORS_ORIGINS env var if needed.
-ALLOWED_ORIGINS = os.getenv("CORS_ORIGINS", "http://localhost:2026,https://localhost:8443").split(",")
+ALLOWED_ORIGINS = os.getenv(
+    "CORS_ORIGINS", "http://localhost:2026,https://localhost:8443"
+).split(",")
+app.add_middleware(LocalRequestMiddleware, allowed_origins=ALLOWED_ORIGINS)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
@@ -94,12 +121,17 @@ _FRONTEND_BUILD = _BACKEND_DIR.parent / "frontend" / "build"
 
 if (_FRONTEND_BUILD / "static").is_dir():
     # CRA build layout: build/static/
-    app.mount("/static", StaticFiles(directory=str(_FRONTEND_BUILD / "static")), name="static")
+    app.mount(
+        "/static", StaticFiles(directory=str(_FRONTEND_BUILD / "static")), name="static"
+    )
     logger.info(f"Serving CRA build from {_FRONTEND_BUILD}")
 elif (_FRONTEND_BUILD / "assets").is_dir():
     # Vite build layout: build/assets/
-    app.mount("/assets", StaticFiles(directory=str(_FRONTEND_BUILD / "assets")), name="static")
+    app.mount(
+        "/assets", StaticFiles(directory=str(_FRONTEND_BUILD / "assets")), name="static"
+    )
     logger.info(f"Serving Vite build from {_FRONTEND_BUILD}")
+
 
 def _addresses(client, *attributes):
     return [url for name in attributes if (url := getattr(client, name, None))]
@@ -108,9 +140,25 @@ def _addresses(client, *attributes):
 # Which addresses decide whether an API area is reachable. Deco has two: in cloud
 # mode the node, rename and mesh calls still go to the router itself.
 _INTEGRATIONS = (
-    ("/api/deco/", "Deco", lambda: _addresses(getattr(deco_routes.deco_service, "deco_client", None), "active_endpoint", "local_endpoint")),
-    ("/api/chester/", "Chester", lambda: _addresses(chester_routes.chester_client, "base_url")),
-    ("/api/hiboost/", "HiBoost", lambda: _addresses(hiboost_routes.hiboost_client, "api_url")),
+    (
+        "/api/deco/",
+        "Deco",
+        lambda: _addresses(
+            getattr(deco_routes.deco_service, "deco_client", None),
+            "active_endpoint",
+            "local_endpoint",
+        ),
+    ),
+    (
+        "/api/chester/",
+        "Chester",
+        lambda: _addresses(chester_routes.chester_client, "base_url"),
+    ),
+    (
+        "/api/hiboost/",
+        "HiBoost",
+        lambda: _addresses(hiboost_routes.hiboost_client, "api_url"),
+    ),
 )
 
 
@@ -141,21 +189,25 @@ app.include_router(health_routes.router)
 app.include_router(sse_routes.router)  # 2026-03-12: SSE push-based device updates
 app.include_router(events_routes.router)  # Event and alert API endpoints
 app.include_router(
-    hiboost_routes.router, dependencies=[Depends(hiboost_routes.require_hiboost_enabled)]
+    hiboost_routes.router,
+    dependencies=[Depends(hiboost_routes.require_hiboost_enabled)],
 )
 app.include_router(local_services_routes.router)
+
 
 # Pydantic models
 class DeviceUpdate(BaseModel):
     friendly_name: str = None
     device_type: str = None
     notes: str = None
-    preferred_deco_node: Optional[str] = "UNSET"  # 2026-03-11: None=auto, MAC=pinned, "UNSET"=not provided
+    preferred_deco_node: Optional[str] = (
+        "UNSET"  # 2026-03-11: None=auto, MAC=pinned, "UNSET"=not provided
+    )
 
 
 class DeviceGroupCreate(BaseModel):
     name: str
-    color: str = '#3498db'
+    color: str = "#3498db"
 
 
 class DeviceGroupUpdate(BaseModel):
@@ -165,19 +217,6 @@ class DeviceGroupUpdate(BaseModel):
 
 class DeviceGroupMemberAdd(BaseModel):
     device_id: str
-
-
-class EventFilter(BaseModel):
-    device_id: Optional[str] = None
-    start_date: Optional[str] = None
-    end_date: Optional[str] = None
-    event_type: Optional[str] = None
-    limit: int = 100
-    offset: int = 0
-
-
-class AlertDismiss(BaseModel):
-    reason: Optional[str] = None
 
 
 # Global database and service instances
@@ -224,7 +263,32 @@ async def _sample_local_services():
 @app.on_event("startup")
 async def startup_event():
     """Initialize database and services on startup"""
-    global db, device_service, search_service, event_service, polling_manager, group_repo, member_repo, event_repo, alert_repo, oui_service, deco_service, deco_client, correlation_service, device_repo, chester_client, chester_service, alarm_com_client_instance, hiboost_client_instance, hiboost_service_instance, hiboost_scheduler, speedtest_service, speedtest_scheduler, retention_scheduler, local_service_monitor, local_service_monitor_task
+    global \
+        db, \
+        device_service, \
+        search_service, \
+        event_service, \
+        polling_manager, \
+        group_repo, \
+        member_repo, \
+        event_repo, \
+        alert_repo, \
+        oui_service, \
+        deco_service, \
+        deco_client, \
+        correlation_service, \
+        device_repo, \
+        chester_client, \
+        chester_service, \
+        alarm_com_client_instance, \
+        hiboost_client_instance, \
+        hiboost_service_instance, \
+        hiboost_scheduler, \
+        speedtest_service, \
+        speedtest_scheduler, \
+        retention_scheduler, \
+        local_service_monitor, \
+        local_service_monitor_task
 
     logger.info("Starting HomeSentinel Backend...")
 
@@ -248,7 +312,9 @@ async def startup_event():
 
     # Initialize OUI service
     oui_service = OUIService()
-    logger.info(f"OUI service initialized with {oui_service.get_database_size()} entries")
+    logger.info(
+        f"OUI service initialized with {oui_service.get_database_size()} entries"
+    )
 
     # Initialize device service
     device_service = NetworkDeviceService(db)
@@ -295,7 +361,9 @@ async def startup_event():
         # If either ARP scan or Deco client list says a device is on, it shows as online.
         if device_service:
             device_service.set_deco_client(deco_client)
-            logger.info("Deco client linked to device scanner for online status merging")
+            logger.info(
+                "Deco client linked to device scanner for online status merging"
+            )
     except Exception as e:
         logger.warning(f"Failed to initialize Deco service: {e}")
 
@@ -311,7 +379,9 @@ async def startup_event():
         # 2026-10-13: The router's neighbor table and reservations are the source of
         # truth for device IPs and presence; each scan reads them over SSH.
         if device_service:
-            device_service.set_network_source(ChesterNetworkSource(runner=chester_client.ssh_exec))
+            device_service.set_network_source(
+                ChesterNetworkSource(runner=chester_client.ssh_exec)
+            )
             logger.info("Chester network source linked to device scanner")
     except Exception as e:
         logger.warning(f"Failed to initialize Chester service: {e}")
@@ -348,6 +418,7 @@ async def startup_event():
             from services.hiboost_client import HiBoostClient
             from services.hiboost_service import HiBoostService
             from services.hiboost_scheduler import HiBoostScheduler
+
             hiboost_client_instance = HiBoostClient()
             hiboost_service_instance = HiBoostService(hiboost_client_instance)
             hiboost_routes.set_hiboost_client(hiboost_client_instance)
@@ -356,8 +427,12 @@ async def startup_event():
             settings_routes.set_hiboost_client(hiboost_client_instance)
             settings_routes.load_hiboost_credentials_on_startup()
             hiboost_interval = int(os.getenv("HIBOOST_POLL_INTERVAL", "300"))
-            hiboost_scheduler = HiBoostScheduler(hiboost_service_instance, db, hiboost_interval)
-            logger.info(f"HiBoost service initialized (poll interval: {hiboost_interval}s)")
+            hiboost_scheduler = HiBoostScheduler(
+                hiboost_service_instance, db, hiboost_interval
+            )
+            logger.info(
+                f"HiBoost service initialized (poll interval: {hiboost_interval}s)"
+            )
         except Exception as e:
             logger.warning(f"Failed to initialize HiBoost service: {e}")
 
@@ -393,10 +468,17 @@ async def startup_event():
 
     # Initialize polling service
     polling_manager = PollingServiceManager()
-    polling_interval = int(os.getenv("POLLING_INTERVAL_SECONDS", "60"))
+    # The variable wins when it is set. Otherwise use the interval saved in Settings.
+    polling_interval = int(
+        os.getenv("POLLING_INTERVAL_SECONDS")
+        or device_service.get_polling_config().get("polling_interval_seconds")
+        or 60
+    )
     subnet = os.getenv("NETWORK_SUBNET", "192.168.12.0/24")
     polling_manager.initialize(device_service, polling_interval, subnet)
-    logger.info(f"Polling service initialized (interval: {polling_interval}s, subnet: {subnet})")
+    logger.info(
+        f"Polling service initialized (interval: {polling_interval}s, subnet: {subnet})"
+    )
 
     # Start background polling
     try:
@@ -424,10 +506,14 @@ async def startup_event():
     # 2026-03-14: Start retention cleanup scheduler (daily at 2 AM)
     retention_days = int(os.getenv("RETENTION_DAYS", "90"))
     retention_cleanup_hour = int(os.getenv("RETENTION_CLEANUP_HOUR", "2"))
-    retention_scheduler = RetentionScheduler(db, retention_days=retention_days, cleanup_hour=retention_cleanup_hour)
+    retention_scheduler = RetentionScheduler(
+        db, retention_days=retention_days, cleanup_hour=retention_cleanup_hour
+    )
     try:
         await retention_scheduler.start()
-        logger.info(f"Retention scheduler started (daily cleanup at {retention_cleanup_hour:02d}:00, retention: {retention_days} days)")
+        logger.info(
+            f"Retention scheduler started (daily cleanup at {retention_cleanup_hour:02d}:00, retention: {retention_days} days)"
+        )
     except Exception as e:
         logger.error(f"Failed to start retention scheduler: {e}")
 
@@ -499,18 +585,82 @@ async def root():
     return {
         "status": "ok",
         "message": "HomeSentinel API is running",
-        "version": "1.0.0"
+        "version": "1.0.0",
     }
+
+
+# A scan may take this much longer than the polling interval before it counts as stuck.
+SCAN_STALL_GRACE_SECONDS = 600
+# Scan count last seen, when it last changed, and the longest interval used since then.
+_scan_progress = (None, 0.0, 0)
+
+
+def _polling_stalled() -> bool:
+    """True when scans should be running but none has finished for too long.
+
+    A scan that fails is not a stall: the poller is alive, and a restart by the
+    watchdog would not help.
+    """
+    global _scan_progress
+    status = polling_manager.get_status() if polling_manager else {}
+    if (
+        not status.get("is_home")
+        or status.get("auto_scan_paused")
+        or status.get("last_error")
+    ):
+        _scan_progress = (None, 0.0, 0)
+        return False
+    count, since, longest = _scan_progress
+    now = time.monotonic()  # stands still while the Mac sleeps
+    if status["scan_count"] != count:
+        count, since, longest = status["scan_count"], now, 0
+    longest = max(longest, status["polling_interval"])
+    _scan_progress = (count, since, longest)
+    return now - since > longest + SCAN_STALL_GRACE_SECONDS
+
+
+def _read_database_file(path: str) -> None:
+    """Raise if the database file cannot be read.
+
+    Uses a connection of its own and never waits: the shared one is locked while a
+    long job runs, and the health check has to answer during that job.
+    """
+    uri = f"{Path(path).resolve().as_uri()}?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True, timeout=0)) as conn:
+        try:
+            # Reads the file. A plain SELECT 1 would not.
+            conn.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone()
+        except sqlite3.OperationalError as e:
+            if e.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+                raise
 
 
 @app.get("/api/health")
 async def health():
-    """Health check endpoint"""
-    db_status = "connected" if db else "disconnected"
+    """Health check endpoint. The macOS watchdog restarts a backend that keeps failing it."""
+    db_status = "disconnected"
+    if db:
+        try:
+            _read_database_file(db.db_path)
+            db_status = "connected"
+        except Exception as e:
+            logger.error(f"Health check could not read the database: {e}")
+            raise HTTPException(
+                status_code=503, detail="The database cannot be read"
+            ) from None
+    if _polling_stalled():
+        logger.error("Health check: device scanning has stopped making progress")
+        raise HTTPException(status_code=503, detail="Device scanning is stuck")
+    # A failed scan stays a 200: a restart by the watchdog would not help. The error
+    # text is left to the polling status, because this route needs no API key.
+    polling = polling_manager.get_status() if polling_manager else {}
+    scans_failing = bool(polling.get("last_error"))
     return {
-        "status": "healthy",
+        "status": "degraded" if scans_failing else "healthy",
         "service": "HomeSentinel Backend",
-        "database": db_status
+        "database": db_status,
+        "scans_failing": scans_failing,
+        "last_scan_time": polling.get("last_scan_time"),
     }
 
 
@@ -524,7 +674,7 @@ def get_devices():
     return {
         "devices": devices,
         "total": len(devices),
-        "timestamp": datetime.now(timezone.utc).isoformat()
+        "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
 
@@ -535,11 +685,7 @@ def get_online_devices():
         raise HTTPException(status_code=500, detail="Device service not initialized")
 
     devices = device_service.list_online_devices()
-    return {
-        "devices": devices,
-        "total": len(devices),
-        "status_filter": "online"
-    }
+    return {"devices": devices, "total": len(devices), "status_filter": "online"}
 
 
 @app.get("/api/devices/offline")
@@ -549,11 +695,7 @@ def get_offline_devices():
         raise HTTPException(status_code=500, detail="Device service not initialized")
 
     devices = device_service.list_offline_devices()
-    return {
-        "devices": devices,
-        "total": len(devices),
-        "status_filter": "offline"
-    }
+    return {"devices": devices, "total": len(devices), "status_filter": "offline"}
 
 
 @app.get("/api/devices/search")
@@ -576,7 +718,10 @@ def search_devices(q: str = "", status: Optional[str] = None):
         raise HTTPException(status_code=500, detail="Search service not initialized")
 
     if not q or not q.strip():
-        raise HTTPException(status_code=400, detail="Query parameter 'q' is required and cannot be empty")
+        raise HTTPException(
+            status_code=400,
+            detail="Query parameter 'q' is required and cannot be empty",
+        )
 
     try:
         devices = search_service.search(q, status)
@@ -585,7 +730,7 @@ def search_devices(q: str = "", status: Optional[str] = None):
             "status_filter": status,
             "devices": devices,
             "total": len(devices),
-            "timestamp": datetime.now(timezone.utc).isoformat()
+            "timestamp": datetime.now(timezone.utc).isoformat(),
         }
     except Exception as e:
         logger.error(f"Search failed: {e}")
@@ -597,12 +742,14 @@ def search_devices(q: str = "", status: Optional[str] = None):
 def get_home_status():
     """Check if server is on the home network and return auto-scan state."""
     from services.polling_service import check_home_network
+
     status = check_home_network()
     poller_status = polling_manager.get_status()
     return {
         **status,
         "auto_scan_paused": poller_status.get("auto_scan_paused", False),
-        "auto_scan_active": status["is_home"] and not poller_status.get("auto_scan_paused", False),
+        "auto_scan_active": status["is_home"]
+        and not poller_status.get("auto_scan_paused", False),
     }
 
 
@@ -626,8 +773,10 @@ def get_polling_config():
     status = polling_manager.get_status()
 
     return {
-        "interval": config.get('polling_interval_seconds', 60),
-        "last_scan": config.get('last_scan_timestamp'),
+        # What the poller runs at, which POLLING_INTERVAL_SECONDS can set.
+        "interval": status.get("polling_interval")
+        or config.get("polling_interval_seconds", 60),
+        "last_scan": config.get("last_scan_timestamp"),
         "polling_status": status,
         # The dashboard hides its HiBoost screens when this is false.
         "hiboost_enabled": hiboost_routes.hiboost_enabled(),
@@ -645,8 +794,8 @@ def update_polling_config(interval: int):
         polling_manager.set_interval(interval)
         return {
             "success": True,
-            "interval": config.get('polling_interval_seconds'),
-            "message": f"Polling interval updated to {interval} seconds"
+            "interval": config.get("polling_interval_seconds"),
+            "message": f"Polling interval updated to {interval} seconds",
         }
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -663,14 +812,16 @@ def trigger_manual_scan():
     try:
         subnet = os.getenv("NETWORK_SUBNET", "192.168.12.0/24")
         result = device_service.scan_and_update(subnet)
+        if result.get("error"):
+            raise RuntimeError(result["error"])
         return {
             "success": True,
-            "devices_found": result.get('devices_found', 0),
-            "devices_added": result.get('devices_added', 0),
-            "devices_updated": result.get('devices_updated', 0),
-            "devices_offline": result.get('devices_offline', 0),
-            "timestamp": result.get('timestamp'),
-            "scan_time_seconds": result.get('scan_time_seconds', 0)
+            "devices_found": result.get("devices_found", 0),
+            "devices_added": result.get("devices_added", 0),
+            "devices_updated": result.get("devices_updated", 0),
+            "devices_offline": result.get("devices_offline", 0),
+            "timestamp": result.get("timestamp"),
+            "scan_time_seconds": result.get("scan_time_seconds", 0),
         }
     except Exception as e:
         logger.error(f"Manual scan failed: {e}")
@@ -715,22 +866,24 @@ def update_device(device_id: str, updates: DeviceUpdate):
         if not device:
             raise HTTPException(status_code=404, detail="Device not found")
 
-        if updates.friendly_name:
+        # An empty string clears the field. Only a field that was not sent is left alone.
+        if updates.friendly_name is not None:
             device_service.update_device_friendly_name(device_id, updates.friendly_name)
-        if updates.device_type:
+        if updates.device_type is not None:
             device_service.update_device_type(device_id, updates.device_type)
-        if updates.notes:
+        if updates.notes is not None:
             device_service.set_device_notes(device_id, updates.notes)
         # 2026-03-11: Handle preferred_deco_node — "UNSET" means not provided
         if updates.preferred_deco_node != "UNSET":
             device_service.device_repo.update_device_metadata(
-                device_id,
-                preferred_deco_node=updates.preferred_deco_node
+                device_id, preferred_deco_node=updates.preferred_deco_node
             )
 
         updated_device = device_service.get_device(device_id)
         return updated_device
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to update device: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -778,10 +931,7 @@ def list_device_groups():
 
     try:
         groups = group_repo.list_all()
-        return {
-            "groups": groups,
-            "total": len(groups)
-        }
+        return {"groups": groups, "total": len(groups)}
     except Exception as e:
         logger.error(f"Failed to list groups: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -799,11 +949,9 @@ def get_device_group(group_id: str):
             raise HTTPException(status_code=404, detail="Group not found")
 
         members = member_repo.get_group_members(group_id)
-        return {
-            **group,
-            "members": members,
-            "member_count": len(members)
-        }
+        return {**group, "members": members, "member_count": len(members)}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to get group: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -822,6 +970,8 @@ def update_device_group(group_id: str, updates: DeviceGroupUpdate):
 
         updated_group = group_repo.update_group(group_id, updates.name, updates.color)
         return updated_group
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to update group: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -839,6 +989,8 @@ def delete_device_group(group_id: str):
             raise HTTPException(status_code=404, detail="Group not found")
 
         return {"success": True, "message": "Group deleted"}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to delete group: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -861,6 +1013,8 @@ def add_device_to_group(group_id: str, member_data: DeviceGroupMemberAdd):
 
         member_repo.add_member(group_id, member_data.device_id)
         return {"success": True, "message": "Device added to group"}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to add member: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -878,108 +1032,10 @@ def remove_device_from_group(group_id: str, device_id: str):
             raise HTTPException(status_code=404, detail="Membership not found")
 
         return {"success": True, "message": "Device removed from group"}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Failed to remove member: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-# Event and Alert Endpoints
-# 2026-03-12: Added Query validation for limit/offset to prevent abuse
-@app.get("/api/events")
-def get_events(
-    device_id: Optional[str] = None,
-    start_date: Optional[str] = None,
-    end_date: Optional[str] = None,
-    event_type: Optional[str] = None,
-    limit: int = Query(default=100, ge=1, le=1000),
-    offset: int = Query(default=0, ge=0),
-):
-    """Get events with optional filtering"""
-    if event_service is None:
-        raise HTTPException(status_code=500, detail="Event service not initialized")
-
-    try:
-        events = event_service.get_events(
-            device_id=device_id,
-            start_date=start_date,
-            end_date=end_date,
-            event_type=event_type,
-            limit=limit,
-            offset=offset
-        )
-        count = event_service.get_event_count(
-            device_id=device_id,
-            start_date=start_date,
-            end_date=end_date,
-            event_type=event_type
-        )
-        return {
-            "events": events,
-            "total": count,
-            "limit": limit,
-            "offset": offset,
-            "timestamp": datetime.now(timezone.utc).isoformat()
-        }
-    except Exception as e:
-        logger.error(f"Failed to get events: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-# 2026-03-12: Added Query validation for limit/offset
-@app.get("/api/events/alerts")
-def get_alerts(
-    limit: int = Query(default=50, ge=1, le=1000),
-    offset: int = Query(default=0, ge=0),
-):
-    """Get recent active (not dismissed) alerts"""
-    if event_service is None:
-        raise HTTPException(status_code=500, detail="Event service not initialized")
-
-    try:
-        alerts = event_service.get_alerts(dismissed=False, limit=limit, offset=offset)
-        return {
-            "alerts": alerts,
-            "total": len(alerts),
-            "timestamp": datetime.now(timezone.utc).isoformat()
-        }
-    except Exception as e:
-        logger.error(f"Failed to get alerts: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.post("/api/events/alerts/{alert_id}/dismiss")
-def dismiss_alert(alert_id: str, body: AlertDismiss = None):
-    """Dismiss an alert"""
-    if event_service is None:
-        raise HTTPException(status_code=500, detail="Event service not initialized")
-
-    try:
-        event_service.dismiss_alert(alert_id)
-        return {
-            "success": True,
-            "alert_id": alert_id,
-            "message": "Alert dismissed successfully"
-        }
-    except Exception as e:
-        logger.error(f"Failed to dismiss alert: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-
-@app.get("/api/events/stats")
-def get_event_stats():
-    """Get event statistics"""
-    if event_service is None:
-        raise HTTPException(status_code=500, detail="Event service not initialized")
-
-    try:
-        stats = event_service.get_event_stats()
-        return {
-            "stats": stats,
-            "timestamp": datetime.now(timezone.utc).isoformat()
-        }
-    except Exception as e:
-        logger.error(f"Failed to get event stats: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -1010,14 +1066,21 @@ async def spa_catch_all(request: Request, path: str):
 def run_server(cert_dir=None):
     """Resolve bind/TLS/auth policy and start uvicorn, or exit if the policy refuses."""
     from middleware import auth as auth_middleware
-    from startup_policy import StartupPolicyError, describe_startup_config, resolve_startup_config
+    from startup_policy import (
+        StartupPolicyError,
+        describe_startup_config,
+        resolve_startup_config,
+    )
 
     # Judge auth by the key the middleware actually enforces, not a fresh env read,
     # so the policy can never report auth=on for an app that runs without it.
     env = dict(os.environ)
     env["HOMESENTINEL_API_KEY"] = auth_middleware.HOMESENTINEL_API_KEY
     if cert_dir:
-        cert_file, key_file = os.path.join(cert_dir, "cert.pem"), os.path.join(cert_dir, "key.pem")
+        cert_file, key_file = (
+            os.path.join(cert_dir, "cert.pem"),
+            os.path.join(cert_dir, "key.pem"),
+        )
     else:
         cert_file, key_file = state_path("certs/cert.pem"), state_path("certs/key.pem")
     try:
@@ -1028,7 +1091,9 @@ def run_server(cert_dir=None):
 
     logger.info(describe_startup_config(config))
     if not config.tls_enabled:
-        logger.warning("SSL certificates not found, serving plain HTTP on %s", config.host)
+        logger.warning(
+            "SSL certificates not found, serving plain HTTP on %s", config.host
+        )
     if config.insecure_override and not config.loopback:
         logger.warning(
             "HOMESENTINEL_ALLOW_INSECURE_BIND is set: non-loopback bind may lack API key auth or TLS"
@@ -1041,7 +1106,7 @@ def run_server(cert_dir=None):
         port=config.port,
         ssl_certfile=config.ssl_certfile,
         ssl_keyfile=config.ssl_keyfile,
-        log_level="info",
+        log_level=LOG_LEVEL.lower(),
         # /api/sse/events never ends by itself. Without a limit uvicorn waits forever on an
         # open dashboard and the shutdown hook never runs. 5 seconds stays below launchd's
         # exit timeout.
@@ -1049,9 +1114,8 @@ def run_server(cert_dir=None):
     )
     # A local install also serves the dashboard over plain HTTP on loopback.
     ui_port = env.get("HOMESENTINEL_UI_PORT")
-    sock = bind_ui_socket(int(ui_port)) if ui_port else None
-    if sock is not None:
-        serve_with_ui_port(app, options, sock)
+    if ui_port:
+        serve_with_ui_port(app, options, int(ui_port))
     else:
         uvicorn.run(app, **options)
 

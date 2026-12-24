@@ -20,8 +20,8 @@ It is built for a single household or home lab, run by the person who owns the n
 
 | Area | What you get |
 |------|--------------|
-| Device discovery | ARP scan of `NETWORK_SUBNET`, merged with the Deco client list, vendor lookup from the IEEE OUI database, device events and alerts |
-| TP-Link Deco | Mesh node list, topology graph, per-node clients, WiFi band info, node reboot |
+| Device discovery | ARP scan of `NETWORK_SUBNET`, merged with the Deco client list and the Chester router's neighbour table, vendor lookup from the IEEE OUI database, device events and alerts |
+| TP-Link Deco | Mesh node list, topology graph, per-node clients, WiFi band info |
 | Chester 5G router | Cellular signal metrics (RSRP, RSRQ, SINR), WAN status, scheduled speed tests over SSH |
 | HiBoost | RF parameters polled on an interval, with history charts. On by default; `HIBOOST_ENABLED=false` turns it off |
 | Alarm.com | Read-only partition status, sensors and locks, 2FA with a persisted cookie |
@@ -66,6 +66,7 @@ sequenceDiagram
     participant Scheduler as Polling scheduler
     participant Scanner as Device scanner
     participant Deco as Deco client
+    participant Chester as Chester router
     participant DB as SQLite
     participant SSE as SSE bus
     participant Browser as Dashboard
@@ -74,7 +75,9 @@ sequenceDiagram
     Scanner->>Scanner: ARP scan of NETWORK_SUBNET
     Scanner->>Deco: get client list
     Deco-->>Scanner: online and offline clients
-    Scanner->>Scanner: merge ARP and Deco results
+    Scanner->>Chester: read neighbour table over SSH
+    Chester-->>Scanner: online neighbours
+    Scanner->>Scanner: merge the results
     Scanner->>DB: upsert devices, record state changes
     Scanner->>SSE: broadcast updates
     SSE-->>Browser: EventSource message
@@ -91,7 +94,7 @@ The database holds these tables, created by `backend/migrations/`: `network_devi
 - OpenSSL, to generate the self-signed HTTPS certificates.
 - `arp-scan`, `nmap` and `arp` on the host for LAN discovery when you run the backend directly. The Docker image installs them, but on Docker's default bridge network they only see the container network.
 - Docker and Docker Compose, optional.
-- For speed tests: the Ookla `speedtest` CLI (firmware 2.4.0 or newer) on the Chester router, and SSH access to it.
+- SSH access to the Chester router, if you have one. Device discovery reads its neighbour table that way. Speed tests also need the Ookla `speedtest` CLI on it (firmware 2.4.0 or newer).
 
 ## Quick start
 
@@ -155,18 +158,22 @@ docker compose down
 
 A direct run binds to `127.0.0.1` and needs no API key. To expose the backend to your LAN or ZeroTier, set `HOMESENTINEL_HOST` (for example `0.0.0.0`) together with `HOMESENTINEL_API_KEY`, and generate certificates with `scripts/gen-cert.sh`. On a non-loopback bind the backend refuses to start without an API key, and it does not fall back to plain HTTP when certificates are missing. `HOMESENTINEL_ALLOW_INSECURE_BIND=1` overrides both checks. Use it only on isolated test networks.
 
+Without an API key, the backend checks where a request comes from, so that a website open in your browser cannot use it. You can open it by IP address, by a name without a dot such as `localhost`, or by a name that ends in `.local`, `.lan` or `.home.arpa`. Any other name, such as a Tailscale or tunnel name, gets a 403 until you add its address to `CORS_ORIGINS` or set an API key. A write from a page on another address is refused in the same way.
+
 With an API key set, the dashboard asks for it the first time an `/api` call returns 401 and keeps it in that browser's `localStorage`. The SSE stream opens with a single-use token (valid 60 seconds) from `POST /api/sse/token`, so the key never appears in a URL. At startup the backend logs its effective modes, never the key.
 
 The Vite dev server serves plain HTTP and listens on `127.0.0.1` only. A non-loopback `HOMESENTINEL_FRONTEND_HOST` is refused unless `HOMESENTINEL_ALLOW_INSECURE_BIND=1` is set. For LAN access, build the dashboard with `scripts/build-deploy.sh` and open it from the backend over HTTPS on port 8443.
 
 ### macOS background service
 
-`scripts/install-macos-runtime.sh` installs a launchd runtime under `~/Library/Application Support/HomeSentinel`. It builds the dashboard and starts two agents:
+`scripts/install-macos-runtime.sh` installs a launchd runtime under `~/Library/Application Support/HomeSentinel`. It builds the dashboard and starts two agents. During an upgrade the installed version keeps running until the new one is built:
 
 - `com.homesentinel.backend` serves the API on port 8443 and the dashboard at http://localhost:2026. Port 2026 is plain HTTP on 127.0.0.1 only. launchd restarts the backend after any exit.
-- `com.homesentinel.watchdog` runs every 30 seconds. It restarts a backend that has failed to answer `/api/health` three times in a row, and it allows time after a start or a sleep.
+- `com.homesentinel.watchdog` runs every 30 seconds. It restarts a backend whose `/api/health` has failed three times in a row, and it allows time after a start or a sleep. The check also fails when the database cannot be read or when scans have stopped.
 
-`./homesentinel-ctl.sh [status|start|stop|restart]` controls both. `stop` unloads them, so they stay stopped until `start` or the next login. `scripts/rollback-macos-runtime.sh` reverses an install.
+`./homesentinel-ctl.sh [status|start|stop|restart]` controls both. `stop` unloads them, so they stay stopped until `start` or the next login. `scripts/rollback-macos-runtime.sh` reverses the last install.
+
+Each install stops the old version, moves its program and launch agents to a dated folder in `plist-backups`, and puts a copy of the database there. A rollback brings the program and the agents back but leaves the database in use as it is. Nothing removes these folders, so delete old ones when you no longer need them.
 
 The database, credential key and certificates live in the `data` folder of the runtime, and an upgrade does not overwrite them. To bring them over from another HomeSentinel folder on the first install, name that folder (the path below is an example):
 
@@ -193,36 +200,36 @@ The backend reads settings from its process environment. Nothing loads `.env` fo
 | `HOMESENTINEL_UI_PORT` | empty | Also serve the app over plain HTTP on this port, 127.0.0.1 only |
 | `HOMESENTINEL_FRONTEND_HOST` | `127.0.0.1` | Vite dev server bind address |
 | `HOMESENTINEL_PROXY_TARGET` | `https://localhost:8443` | Backend URL the dev server proxies `/api` to |
-| `CORS_ORIGINS` | `localhost:2026,localhost:8443` | Allowed origins, comma separated |
+| `CORS_ORIGINS` | `http://localhost:2026,https://localhost:8443` | Allowed origins with their scheme, comma separated. Your value replaces the default list |
 | `CREDENTIAL_KEY` | generated | Fernet key for credentials at rest |
 | `NETWORK_SUBNET` | `192.168.12.0/24` | Subnet for ARP scanning |
-| `POLLING_INTERVAL_SECONDS` | `60` | Device scan interval |
+| `POLLING_INTERVAL_SECONDS` | empty | Device scan interval. Empty uses the interval saved through the API, `60` at first |
 | `SPEEDTEST_INTERVAL_SECONDS` | `1800` | Speed test interval |
 | `HIBOOST_ENABLED` | on | `false`, `0`, `no` or `off` removes HiBoost: its screens, API routes, scheduler and polling. Read by the backend; restart it after a change |
 | `HIBOOST_POLL_INTERVAL` | `300` | HiBoost polling interval in seconds |
 | `RETENTION_DAYS` | `90` | How long events and alerts are kept |
 | `RETENTION_CLEANUP_HOUR` | `2` | Hour of day (0 to 23) for cleanup |
 | `DB_PATH` | `./backend/homesentinel.db` | SQLite database path |
-| `LOG_LEVEL` | `INFO` | Logging level |
+| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. The backend does not start with another value |
 
 Integration variables (names only):
 
-- Deco: `DECO_USERNAME`, `DECO_PASSWORD`, `DECO_MODE` (`cloud` or `local`), `DECO_LOCAL_ENDPOINT`
+- Deco: `DECO_USERNAME`, `DECO_PASSWORD`, `DECO_MODE` (`cloud` or `local`), `DECO_LOCAL_ENDPOINT` (address of the main Deco on your network, such as `http://192.168.1.1`). Cloud mode needs that address too, for node details and device names. You can save it in the Settings page instead; without either, no local Deco login is made
 - Chester HTTP API: `CHESTER_HOST`, `CHESTER_PORT`, `CHESTER_USERNAME`, `CHESTER_PASSWORD`, `CHESTER_USE_HTTPS`, `CHESTER_VERIFY_SSL`
 - Alarm.com: `ALARM_COM_USERNAME`, `ALARM_COM_PASSWORD`
 - HiBoost: set credentials in the Settings page; `HIBOOST_ACCOUNT`, `HIBOOST_PASSWORD` and `HIBOOST_API_URL` also exist
 
 Other variables the code reads: `HOME_GATEWAY_IP`, `HOME_LATENCY_MS`, `LOCAL_SERVICE_POLL_INTERVAL_SECONDS`, `HOMESENTINEL_SERVICE_CONTROLS_ENABLED`, `ALARM_COM_2FA_COOKIE`. Their exact behaviour is not documented here.
 
-### Chester SSH for speed tests
+### Chester SSH for discovery and speed tests
 
-Speed tests SSH into the Chester router and run its Ookla CLI. Authentication uses a key through paramiko. Set it up once:
+Each scan reads the Chester router's neighbour table over SSH. Speed tests and static DHCP leases use SSH too. All of it needs the router's host key to be pinned first: without a pin, or after the key has changed, the backend sends nothing. Authentication uses a key through paramiko. Set it up once:
 
 ```bash
 ./scripts/setup-chester-ssh-key.sh
 ```
 
-The script creates `~/.ssh/homesentinel_chester`, installs the public key on the router and pins the router host key in `~/.ssh/homesentinel_known_hosts`. Without a key, the backend falls back to password auth with `CHESTER_SSH_PASSWORD` (or the Chester admin password).
+The script creates `~/.ssh/homesentinel_chester`, installs the public key on the router and pins the router host key in `~/.ssh/homesentinel_known_hosts`. Without a login key, the backend falls back to password auth with `CHESTER_SSH_PASSWORD` (or the Chester admin password).
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
@@ -231,7 +238,7 @@ The script creates `~/.ssh/homesentinel_chester`, installs the public key on the
 | `CHESTER_SSH_USERNAME` | `root` | SSH user (the HTTP API uses `admin`) |
 | `CHESTER_SSH_KEY` | `~/.ssh/homesentinel_chester` | Private key path |
 | `CHESTER_SSH_KEY_PASSPHRASE` | none | Only if the key is encrypted |
-| `CHESTER_SSH_KNOWN_HOSTS` | `~/.ssh/homesentinel_known_hosts` | Pinned host key store |
+| `CHESTER_SSH_KNOWN_HOSTS` | `~/.ssh/homesentinel_known_hosts` | Pinned host key store. Required, also with password auth |
 | `CHESTER_SSH_PASSWORD` | Chester admin password | Fallback auth only |
 
 ## Project layout
@@ -248,14 +255,13 @@ homesentinel/
 │   │                       health, local_services)
 │   ├── services/           22 modules: device scanner, one client and service
 │   │                       per integration, schedulers, OUI lookup, correlation
-│   ├── middleware/auth.py  API key middleware
+│   ├── middleware/         API key check, and host and origin check
 │   ├── migrations/         19 numbered SQL files
 │   └── tests/              pytest suite (backend/pytest.ini)
 ├── frontend/
 │   ├── src/                App.jsx, hooks, 20 components, 8 pages
 │   └── vite.config.js      Port 2026, proxies /api to the backend
 ├── scripts/                gen-cert, build-deploy, Chester SSH setup, macOS runtime
-├── tests/                  Playwright spec and shell integration scripts
 ├── docker-compose.yml      Backend and frontend containers
 ├── start-dev.sh            Development launcher
 └── homesentinel-ctl.sh     macOS launchd service control
@@ -292,13 +298,9 @@ cd backend && python -m pytest -q
 
 # Frontend tests and build (what CI runs)
 cd frontend && npm ci && npm test && npm run build
-
-# Playwright and shell integration tests
-npx playwright test tests/deco-topology.spec.js
-bash tests/integration_test.sh
 ```
 
-CI also runs `flake8 . --select=E9,F` and `pip-audit` on the backend, and `npm audit --omit=dev --audit-level=high` on the frontend. Dependencies are pinned exactly in `backend/requirements.txt`, and Dependabot proposes updates. The Playwright and integration scripts need a running backend.
+CI also runs `flake8 . --select=E9,F` and `pip-audit` on the backend, and `npm audit --omit=dev --audit-level=high` on the frontend. Dependencies are pinned exactly in `backend/requirements.txt`, and Dependabot proposes updates.
 
 ## Troubleshooting
 

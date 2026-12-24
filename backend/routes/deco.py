@@ -89,12 +89,12 @@ def _get_node_friendly_name(node_mac: str) -> Optional[str]:
         mac_clean = node_mac.lower().replace("-", "").replace(":", "").replace(" ", "")
         if len(mac_clean) != 12:
             return None
-        normalized = ":".join(mac_clean[i:i+2] for i in range(0, 12, 2))
+        normalized = ":".join(mac_clean[i : i + 2] for i in range(0, 12, 2))
         with deco_service._device_repo.db.get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
                 "SELECT friendly_name FROM network_devices WHERE LOWER(mac_address) = ?",
-                (normalized,)
+                (normalized,),
             )
             row = cursor.fetchone()
             if row and row[0]:
@@ -139,7 +139,9 @@ def get_deco_nodes() -> Dict[str, Any]:
     except Exception as e:
         logger.error(f"Failed to fetch Deco nodes: {e}")
         if "401" in str(e) or "Unauthorized" in str(e):
-            raise HTTPException(status_code=401, detail="Not authenticated with Deco API")
+            raise HTTPException(
+                status_code=401, detail="Not authenticated with Deco API"
+            )
         raise HTTPException(status_code=500, detail=f"Failed to fetch nodes: {str(e)}")
 
 
@@ -180,7 +182,9 @@ def get_deco_node(node_id: str) -> Dict[str, Any]:
     except Exception as e:
         logger.error(f"Failed to fetch node {node_id}: {e}")
         if "401" in str(e) or "Unauthorized" in str(e):
-            raise HTTPException(status_code=401, detail="Not authenticated with Deco API")
+            raise HTTPException(
+                status_code=401, detail="Not authenticated with Deco API"
+            )
         raise HTTPException(status_code=500, detail=f"Failed to fetch node: {str(e)}")
 
 
@@ -218,8 +222,12 @@ def refresh_deco_nodes() -> Dict[str, Any]:
     except Exception as e:
         logger.error(f"Failed to refresh Deco nodes: {e}")
         if "401" in str(e) or "Unauthorized" in str(e):
-            raise HTTPException(status_code=401, detail="Not authenticated with Deco API")
-        raise HTTPException(status_code=500, detail=f"Failed to refresh nodes: {str(e)}")
+            raise HTTPException(
+                status_code=401, detail="Not authenticated with Deco API"
+            )
+        raise HTTPException(
+            status_code=500, detail=f"Failed to refresh nodes: {str(e)}"
+        )
 
 
 @router.post("/auto-name-nodes")
@@ -238,10 +246,10 @@ def auto_name_deco_nodes() -> Dict[str, Any]:
             if not node_mac_raw or not node_name:
                 continue
 
-            # Normalize MAC: "E4FAC45699FC" -> "e4:fa:c4:56:99:fc"
+            # Normalize MAC: "00005E005301" -> "00:00:5e:00:53:01"
             mac_clean = node_mac_raw.lower().replace("-", "").replace(":", "")
             if len(mac_clean) == 12:
-                normalized = ":".join(mac_clean[i:i+2] for i in range(0, 12, 2))
+                normalized = ":".join(mac_clean[i : i + 2] for i in range(0, 12, 2))
             else:
                 continue
 
@@ -292,8 +300,12 @@ def get_deco_clients() -> Dict[str, Any]:
     except Exception as e:
         logger.error(f"Failed to fetch Deco clients: {e}")
         if "401" in str(e) or "Unauthorized" in str(e):
-            raise HTTPException(status_code=401, detail="Not authenticated with Deco API")
-        raise HTTPException(status_code=500, detail=f"Failed to fetch clients: {str(e)}")
+            raise HTTPException(
+                status_code=401, detail="Not authenticated with Deco API"
+            )
+        raise HTTPException(
+            status_code=500, detail=f"Failed to fetch clients: {str(e)}"
+        )
 
 
 @router.post("/import-client-names")
@@ -301,7 +313,7 @@ def import_deco_client_names() -> Dict[str, Any]:
     """Import client names from local Deco API into network device records.
 
     Fetches the client list from the local Deco API (which has device names like
-    "Alarm Backyard", "LeosRokuTV", etc.), matches by MAC address, and updates
+    "Hall Lamp", "Office Printer", etc.), matches by MAC address, and updates
     network_devices.friendly_name for unnamed devices.
     """
     if deco_service is None:
@@ -324,9 +336,16 @@ def import_deco_client_names() -> Dict[str, Any]:
                         continue
 
                     # Normalize MAC: "AA-BB-CC-DD-EE-FF" -> "aa:bb:cc:dd:ee:ff"
-                    mac_clean = client_mac.lower().replace("-", "").replace(":", "").replace(" ", "")
+                    mac_clean = (
+                        client_mac.lower()
+                        .replace("-", "")
+                        .replace(":", "")
+                        .replace(" ", "")
+                    )
                     if len(mac_clean) == 12:
-                        normalized = ":".join(mac_clean[i:i+2] for i in range(0, 12, 2))
+                        normalized = ":".join(
+                            mac_clean[i : i + 2] for i in range(0, 12, 2)
+                        )
                     else:
                         continue
 
@@ -353,7 +372,9 @@ def import_deco_client_names() -> Dict[str, Any]:
         }
     except Exception as e:
         logger.error(f"Failed to import Deco client names: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to import client names: {str(e)}")
+        raise HTTPException(
+            status_code=500, detail=f"Failed to import client names: {str(e)}"
+        )
 
 
 @router.post("/rename-client")
@@ -373,13 +394,19 @@ async def rename_deco_client(request: Request) -> Dict[str, Any]:
     new_name = body.get("new_name", "")
 
     if not mac_address or not new_name:
-        raise HTTPException(status_code=400, detail="mac_address and new_name are required")
+        raise HTTPException(
+            status_code=400, detail="mac_address and new_name are required"
+        )
 
     try:
-        await asyncio.to_thread(deco_service.deco_client.rename_client, mac_address, new_name)
+        await asyncio.to_thread(
+            deco_service.deco_client.rename_client, mac_address, new_name
+        )
     except Exception as e:
         logger.error(f"Deco rename failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to rename on Deco: {str(e)}")
+        raise HTTPException(
+            status_code=500, detail=f"Failed to rename on Deco: {str(e)}"
+        )
 
     await asyncio.to_thread(_store_renamed_client, mac_address, new_name)
 
@@ -389,9 +416,11 @@ async def rename_deco_client(request: Request) -> Dict[str, Any]:
 def _store_renamed_client(mac_address: str, new_name: str) -> None:
     """Update deco_name and friendly_name in network_devices."""
     if correlation_service and correlation_service.db:
-        mac_clean = mac_address.lower().replace("-", "").replace(":", "").replace(" ", "")
+        mac_clean = (
+            mac_address.lower().replace("-", "").replace(":", "").replace(" ", "")
+        )
         if len(mac_clean) == 12:
-            normalized = ":".join(mac_clean[i:i+2] for i in range(0, 12, 2))
+            normalized = ":".join(mac_clean[i : i + 2] for i in range(0, 12, 2))
             with correlation_service.db.get_connection() as conn:
                 cursor = conn.cursor()
                 cursor.execute(
@@ -453,7 +482,9 @@ def get_merged_deco_clients() -> Dict[str, Any]:
         }
     """
     if correlation_service is None:
-        raise HTTPException(status_code=500, detail="Correlation service not initialized")
+        raise HTTPException(
+            status_code=500, detail="Correlation service not initialized"
+        )
 
     try:
         result = correlation_service.get_merged_clients()
@@ -462,8 +493,12 @@ def get_merged_deco_clients() -> Dict[str, Any]:
     except Exception as e:
         logger.error(f"Failed to get merged Deco clients: {e}")
         if "401" in str(e) or "Unauthorized" in str(e):
-            raise HTTPException(status_code=401, detail="Not authenticated with Deco API")
-        raise HTTPException(status_code=500, detail=f"Failed to get merged clients: {str(e)}")
+            raise HTTPException(
+                status_code=401, detail="Not authenticated with Deco API"
+            )
+        raise HTTPException(
+            status_code=500, detail=f"Failed to get merged clients: {str(e)}"
+        )
 
 
 @router.get("/wifi-config")
@@ -495,8 +530,12 @@ def get_wifi_config() -> Dict[str, Any]:
     except Exception as e:
         logger.error(f"Failed to fetch WiFi config: {e}")
         if "401" in str(e) or "Unauthorized" in str(e):
-            raise HTTPException(status_code=401, detail="Not authenticated with Deco API")
-        raise HTTPException(status_code=500, detail=f"Failed to fetch WiFi config: {str(e)}")
+            raise HTTPException(
+                status_code=401, detail="Not authenticated with Deco API"
+            )
+        raise HTTPException(
+            status_code=500, detail=f"Failed to fetch WiFi config: {str(e)}"
+        )
 
 
 def _wifi_config_response(wifi_config: Dict[str, Any]) -> Dict[str, Any]:
@@ -532,7 +571,9 @@ async def update_wifi_config(request: Request) -> Dict[str, Any]:
     except Exception:
         body = None
     if not isinstance(body, dict):
-        raise HTTPException(status_code=400, detail="Request body must be a JSON object")
+        raise HTTPException(
+            status_code=400, detail="Request body must be a JSON object"
+        )
     if "band_steering" in body:
         raise HTTPException(status_code=400, detail=BAND_STEERING_UNSUPPORTED_MESSAGE)
     if deco_service is None:
@@ -540,7 +581,9 @@ async def update_wifi_config(request: Request) -> Dict[str, Any]:
 
     try:
         result = await asyncio.to_thread(
-            deco_service.update_wifi_config, ssid=body.get("ssid"), password=body.get("password")
+            deco_service.update_wifi_config,
+            ssid=body.get("ssid"),
+            password=body.get("password"),
         )
     except WiFiConfigValidationError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -551,16 +594,24 @@ async def update_wifi_config(request: Request) -> Dict[str, Any]:
         raise HTTPException(status_code=401, detail="Not authenticated with Deco API")
     except Exception as e:
         logger.error(f"WiFi config update failed: {e}")
-        raise HTTPException(status_code=502, detail=f"Failed to update WiFi config: {e}")
+        raise HTTPException(
+            status_code=502, detail=f"Failed to update WiFi config: {e}"
+        )
 
     # Devices (and possibly this host) reconnect after a change, so the re-read may fail.
     try:
-        updated_config = _wifi_config_response(await asyncio.to_thread(deco_service.get_wifi_config))
+        updated_config = _wifi_config_response(
+            await asyncio.to_thread(deco_service.get_wifi_config)
+        )
     except Exception as e:
         logger.warning(f"Re-reading WiFi config after update failed: {e}")
         updated_config = None
 
-    return {"success": True, "changed_bands": result["changed_bands"], "updated_config": updated_config}
+    return {
+        "success": True,
+        "changed_bands": result["changed_bands"],
+        "updated_config": updated_config,
+    }
 
 
 @router.get("/qos")
@@ -605,8 +656,12 @@ def get_qos_settings() -> Dict[str, Any]:
     except Exception as e:
         logger.error(f"Failed to fetch QoS settings: {e}")
         if "401" in str(e) or "Unauthorized" in str(e):
-            raise HTTPException(status_code=401, detail="Not authenticated with Deco API")
-        raise HTTPException(status_code=500, detail=f"Failed to fetch QoS settings: {str(e)}")
+            raise HTTPException(
+                status_code=401, detail="Not authenticated with Deco API"
+            )
+        raise HTTPException(
+            status_code=500, detail=f"Failed to fetch QoS settings: {str(e)}"
+        )
 
 
 # 2026-03-10: Lightweight endpoint returning client MAC → connected Deco node name.
@@ -682,9 +737,16 @@ async def get_client_node_map() -> Dict[str, Any]:
                 node_name = node_names.get(node_mac, node_mac)
                 for c in clients:
                     raw_mac = c.get("mac", "")
-                    mac_clean = raw_mac.lower().replace("-", "").replace(":", "").replace(" ", "")
+                    mac_clean = (
+                        raw_mac.lower()
+                        .replace("-", "")
+                        .replace(":", "")
+                        .replace(" ", "")
+                    )
                     if len(mac_clean) == 12:
-                        normalized = ":".join(mac_clean[i:i+2] for i in range(0, 12, 2))
+                        normalized = ":".join(
+                            mac_clean[i : i + 2] for i in range(0, 12, 2)
+                        )
                         mapping[normalized] = {
                             "node_name": node_name,
                             "node_mac": node_mac,
@@ -705,15 +767,18 @@ async def get_client_node_map() -> Dict[str, Any]:
 
     def with_status(payload, *, cached, stale, degraded, error=None):
         result = dict(payload)
-        result.update({
-            "cached": cached,
-            "stale": stale,
-            "degraded": degraded,
-            "cache_age_seconds": (
-                round(max(0.0, time.monotonic() - _client_node_map_cache_time), 1)
-                if cached else None
-            ),
-        })
+        result.update(
+            {
+                "cached": cached,
+                "stale": stale,
+                "degraded": degraded,
+                "cache_age_seconds": (
+                    round(max(0.0, time.monotonic() - _client_node_map_cache_time), 1)
+                    if cached
+                    else None
+                ),
+            }
+        )
         if error:
             result["error"] = error
         return result
@@ -725,7 +790,9 @@ async def get_client_node_map() -> Dict[str, Any]:
         )
 
     if _client_node_map_refresh_task is None or _client_node_map_refresh_task.done():
-        _client_node_map_refresh_task = asyncio.create_task(asyncio.to_thread(build_payload))
+        _client_node_map_refresh_task = asyncio.create_task(
+            asyncio.to_thread(build_payload)
+        )
         _client_node_map_refresh_task.add_done_callback(_store_client_node_map)
 
     try:
@@ -771,10 +838,14 @@ async def set_client_mesh(request: Request) -> Dict[str, Any]:
         mesh_enabled = body.get("mesh_enabled")
 
         if not mac_address or mesh_enabled is None:
-            raise HTTPException(status_code=400, detail="mac_address and mesh_enabled are required")
+            raise HTTPException(
+                status_code=400, detail="mac_address and mesh_enabled are required"
+            )
 
         client = deco_service.deco_client
-        result = await asyncio.to_thread(client.set_client_mesh, mac_address, bool(mesh_enabled))
+        result = await asyncio.to_thread(
+            client.set_client_mesh, mac_address, bool(mesh_enabled)
+        )
         error_code = result.get("error_code", -1)
 
         return {
@@ -788,7 +859,9 @@ async def set_client_mesh(request: Request) -> Dict[str, Any]:
         raise
     except Exception as e:
         logger.error(f"Failed to set client mesh: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to set client mesh: {str(e)}")
+        raise HTTPException(
+            status_code=500, detail=f"Failed to set client mesh: {str(e)}"
+        )
 
 
 # 2026-03-11: Trigger Deco mesh network optimization
@@ -815,7 +888,9 @@ def optimize_network() -> Dict[str, Any]:
         }
     except Exception as e:
         logger.error(f"Failed to optimize network: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to optimize network: {str(e)}")
+        raise HTTPException(
+            status_code=500, detail=f"Failed to optimize network: {str(e)}"
+        )
 
 
 @router.get("/topology")
@@ -841,7 +916,10 @@ def get_topology() -> Dict[str, Any]:
     # 2026-03-13: Return cached response if fresh
     global _topology_json_cache, _topology_json_cache_time
     now = time.time()
-    if _topology_json_cache and (now - _topology_json_cache_time) < TOPOLOGY_ROUTE_CACHE_TTL:
+    if (
+        _topology_json_cache
+        and (now - _topology_json_cache_time) < TOPOLOGY_ROUTE_CACHE_TTL
+    ):
         logger.debug("Returning cached topology JSON")
         return _topology_json_cache
 
@@ -891,19 +969,25 @@ def get_topology() -> Dict[str, Any]:
                 enriched = {}
                 for nd in nodes_data:
                     cloud_mac = nd.get("raw_data", {}).get("deviceMac", "")
-                    if cloud_mac and cloud_mac.lower().replace("-", "") == node_mac.lower().replace("-", ""):
+                    if cloud_mac and cloud_mac.lower().replace(
+                        "-", ""
+                    ) == node_mac.lower().replace("-", ""):
                         enriched = nd
                         break
 
-                nodes.append({
-                    "node_id": node_mac,
-                    "node_name": node_name,
-                    "mac_address": node_mac,
-                    "status": enriched.get("status", "online" if role else "unknown"),
-                    "signal_strength": enriched.get("signal_strength", 0),
-                    "connected_clients": enriched.get("connected_clients", 0),
-                    "role": role,
-                })
+                nodes.append(
+                    {
+                        "node_id": node_mac,
+                        "node_name": node_name,
+                        "mac_address": node_mac,
+                        "status": enriched.get(
+                            "status", "online" if role else "unknown"
+                        ),
+                        "signal_strength": enriched.get("signal_strength", 0),
+                        "connected_clients": enriched.get("connected_clients", 0),
+                        "role": role,
+                    }
+                )
         else:
             # Fallback: build nodes from cloud API data with deviceMac
             logger.warning("No local nodes, falling back to cloud nodes for topology")
@@ -913,30 +997,38 @@ def get_topology() -> Dict[str, Any]:
                     continue
                 mac_clean = cloud_mac_raw.lower().replace("-", "").replace(":", "")
                 if len(mac_clean) == 12:
-                    node_mac = "-".join(mac_clean[i:i+2].upper() for i in range(0, 12, 2))
+                    node_mac = "-".join(
+                        mac_clean[i : i + 2].upper() for i in range(0, 12, 2)
+                    )
                 else:
                     node_mac = cloud_mac_raw
-                node_name = nd.get("node_name", nd.get("raw_data", {}).get("alias", node_mac))
+                node_name = nd.get(
+                    "node_name", nd.get("raw_data", {}).get("alias", node_mac)
+                )
                 node_mac_to_name[node_mac] = node_name
 
-                nodes.append({
-                    "node_id": node_mac,
-                    "node_name": node_name,
-                    "mac_address": node_mac,
-                    "status": nd.get("status", "online"),
-                    "signal_strength": nd.get("signal_strength", 0),
-                    "connected_clients": nd.get("connected_clients", 0),
-                    "role": "",
-                })
+                nodes.append(
+                    {
+                        "node_id": node_mac,
+                        "node_name": node_name,
+                        "mac_address": node_mac,
+                        "status": nd.get("status", "online"),
+                        "signal_strength": nd.get("signal_strength", 0),
+                        "connected_clients": nd.get("connected_clients", 0),
+                        "role": "",
+                    }
+                )
 
         # Build per-node client mapping from local API data
         for node_mac, clients in local_node_clients.items():
             node_name = node_mac_to_name.get(node_mac, node_mac)
             for c in clients:
                 raw_mac = c.get("mac", "")
-                mac_clean = raw_mac.lower().replace("-", "").replace(":", "").replace(" ", "")
+                mac_clean = (
+                    raw_mac.lower().replace("-", "").replace(":", "").replace(" ", "")
+                )
                 if len(mac_clean) == 12:
-                    normalized = ":".join(mac_clean[i:i+2] for i in range(0, 12, 2))
+                    normalized = ":".join(mac_clean[i : i + 2] for i in range(0, 12, 2))
                     client_to_node[normalized] = {
                         "node_mac": node_mac,
                         "node_name": node_name,
@@ -959,25 +1051,37 @@ def get_topology() -> Dict[str, Any]:
             for merged_device in merged_devices:
                 device_mac = merged_device.get("mac_address", "")
                 device_id = merged_device.get("device_id", "")
-                devices.append({
-                    "device_id": device_id,
-                    "mac_address": device_mac,
-                    "device_name": merged_device.get("deco_client_name") or merged_device.get("friendly_name") or "Unknown",
-                    "status": merged_device.get("status"),
-                    "friendly_name": merged_device.get("friendly_name"),
-                    "vendor_name": merged_device.get("vendor_name"),
-                    "current_ip": merged_device.get("current_ip", ""),
-                    "connection_type": client_to_node.get(device_mac.lower(), {}).get("connection_type", ""),
-                    # 2026-03-13: Include preferred_deco_node for pinned badge in topology cards
-                    "preferred_deco_node": merged_device.get("preferred_deco_node"),
-                })
+                devices.append(
+                    {
+                        "device_id": device_id,
+                        "mac_address": device_mac,
+                        "device_name": merged_device.get("deco_client_name")
+                        or merged_device.get("friendly_name")
+                        or "Unknown",
+                        "status": merged_device.get("status"),
+                        "friendly_name": merged_device.get("friendly_name"),
+                        "vendor_name": merged_device.get("vendor_name"),
+                        "current_ip": merged_device.get("current_ip", ""),
+                        "connection_type": client_to_node.get(
+                            device_mac.lower(), {}
+                        ).get("connection_type", ""),
+                        # 2026-03-13: Include preferred_deco_node for pinned badge in topology cards
+                        "preferred_deco_node": merged_device.get("preferred_deco_node"),
+                    }
+                )
         else:
             # Fallback: build devices from client_to_node mapping (wired_port_list)
             # enriched with HomeSentinel DB data
-            logger.info(f"No merged devices, building from {len(deco_clients)} Deco clients + {len(client_to_node)} port-list clients")
+            logger.info(
+                f"No merged devices, building from {len(deco_clients)} Deco clients + {len(client_to_node)} port-list clients"
+            )
             # Build devices from client_to_node mapping, enriched with DB data
             for mac in client_to_node:
-                db_device = correlation_service.device_repo.get_by_mac(mac) if correlation_service else None
+                db_device = (
+                    correlation_service.device_repo.get_by_mac(mac)
+                    if correlation_service
+                    else None
+                )
                 dc = deco_clients.get(mac, {})
                 dc_name = dc.get("name", "")
                 if dc_name:
@@ -986,29 +1090,40 @@ def get_topology() -> Dict[str, Any]:
                     except Exception:
                         pass
                 if db_device:
-                    devices.append({
-                        "device_id": db_device.get("device_id", mac),
-                        "mac_address": mac,
-                        "device_name": dc_name or db_device.get("friendly_name") or db_device.get("hostname") or "Unknown",
-                        "status": db_device.get("status", "online"),
-                        "friendly_name": db_device.get("friendly_name", ""),
-                        "vendor_name": db_device.get("vendor_name", ""),
-                        "current_ip": db_device.get("current_ip", ""),
-                        "connection_type": client_to_node[mac].get("connection_type", "wired"),
-                        "preferred_deco_node": db_device.get("preferred_deco_node"),
-                    })
+                    devices.append(
+                        {
+                            "device_id": db_device.get("device_id", mac),
+                            "mac_address": mac,
+                            "device_name": dc_name
+                            or db_device.get("friendly_name")
+                            or db_device.get("hostname")
+                            or "Unknown",
+                            "status": db_device.get("status", "online"),
+                            "friendly_name": db_device.get("friendly_name", ""),
+                            "vendor_name": db_device.get("vendor_name", ""),
+                            "current_ip": db_device.get("current_ip", ""),
+                            "connection_type": client_to_node[mac].get(
+                                "connection_type", "wired"
+                            ),
+                            "preferred_deco_node": db_device.get("preferred_deco_node"),
+                        }
+                    )
                 else:
-                    devices.append({
-                        "device_id": mac,
-                        "mac_address": mac,
-                        "device_name": dc_name or "Unknown",
-                        "status": "online" if dc.get("online", True) else "offline",
-                        "friendly_name": dc_name,
-                        "vendor_name": "",
-                        "current_ip": dc.get("ip", ""),
-                        "connection_type": client_to_node[mac].get("connection_type", "wired"),
-                        "preferred_deco_node": None,
-                    })
+                    devices.append(
+                        {
+                            "device_id": mac,
+                            "mac_address": mac,
+                            "device_name": dc_name or "Unknown",
+                            "status": "online" if dc.get("online", True) else "offline",
+                            "friendly_name": dc_name,
+                            "vendor_name": "",
+                            "current_ip": dc.get("ip", ""),
+                            "connection_type": client_to_node[mac].get(
+                                "connection_type", "wired"
+                            ),
+                            "preferred_deco_node": None,
+                        }
+                    )
 
         # Build relationships from per-node client mapping
         relationships = []
@@ -1023,17 +1138,21 @@ def get_topology() -> Dict[str, Any]:
                     dc_name = base64.b64decode(dc_name).decode("utf-8")
                 except Exception as e:
                     logger.debug(f"Base64 nickname decode failed: {e}")
-                devices.append({
-                    "device_id": mac,
-                    "mac_address": mac,
-                    "device_name": dc_name or "Unknown",
-                    "status": "online" if dc.get("online") else "offline",
-                    "friendly_name": dc_name,
-                    "vendor_name": "",
-                    "current_ip": dc.get("ip", ""),
-                    "connection_type": client_to_node[mac].get("connection_type", ""),
-                    "preferred_deco_node": None,
-                })
+                devices.append(
+                    {
+                        "device_id": mac,
+                        "mac_address": mac,
+                        "device_name": dc_name or "Unknown",
+                        "status": "online" if dc.get("online") else "offline",
+                        "friendly_name": dc_name,
+                        "vendor_name": "",
+                        "current_ip": dc.get("ip", ""),
+                        "connection_type": client_to_node[mac].get(
+                            "connection_type", ""
+                        ),
+                        "preferred_deco_node": None,
+                    }
+                )
                 all_device_macs.add(mac)
 
         for device in devices:
@@ -1043,13 +1162,15 @@ def get_topology() -> Dict[str, Any]:
             if node_info and device_id:
                 rel_key = f"{device_id}_{node_info['node_mac']}"
                 if rel_key not in seen:
-                    relationships.append({
-                        "device_id": device_id,
-                        "device_mac": device_mac,
-                        "node_id": node_info["node_mac"],
-                        "node_mac": node_info["node_mac"],
-                        "connection_type": node_info["connection_type"],
-                    })
+                    relationships.append(
+                        {
+                            "device_id": device_id,
+                            "device_mac": device_mac,
+                            "node_id": node_info["node_mac"],
+                            "node_mac": node_info["node_mac"],
+                            "connection_type": node_info["connection_type"],
+                        }
+                    )
                     seen.add(rel_key)
 
         # 2026-03-13: Remap master/slave → primary/secondary for display
@@ -1075,10 +1196,15 @@ def get_topology() -> Dict[str, Any]:
 
     except Exception as e:
         import traceback
+
         logger.error(f"Failed to fetch topology: {e}\n{traceback.format_exc()}")
         if "401" in str(e) or "Unauthorized" in str(e):
-            raise HTTPException(status_code=401, detail="Not authenticated with Deco API")
-        raise HTTPException(status_code=500, detail=f"Failed to fetch topology: {str(e)}")
+            raise HTTPException(
+                status_code=401, detail="Not authenticated with Deco API"
+            )
+        raise HTTPException(
+            status_code=500, detail=f"Failed to fetch topology: {str(e)}"
+        )
 
 
 # pyplot keeps global state, so only one thread may render at a time.
@@ -1095,7 +1221,10 @@ def get_topology_graph() -> Response:
     # 2026-03-13: Return cached SVG if fresh
     global _topology_svg_cache, _topology_svg_cache_time
     now = time.time()
-    if _topology_svg_cache and (now - _topology_svg_cache_time) < TOPOLOGY_ROUTE_CACHE_TTL:
+    if (
+        _topology_svg_cache
+        and (now - _topology_svg_cache_time) < TOPOLOGY_ROUTE_CACHE_TTL
+    ):
         logger.debug("Returning cached topology SVG")
         return Response(content=_topology_svg_cache, media_type="image/svg+xml")
 
@@ -1105,6 +1234,7 @@ def get_topology_graph() -> Response:
     try:
         import networkx as nx
         import matplotlib
+
         matplotlib.use("Agg")  # Non-interactive backend
         import matplotlib.pyplot as plt
         import matplotlib.patches as mpatches
@@ -1138,7 +1268,9 @@ def get_topology_graph() -> Response:
                     logger.debug(f"Base64 nickname decode failed: {e}")
                 # 2026-03-11: Prefer HomeSentinel friendly_name over Deco nickname
                 db_name = _get_node_friendly_name(node_mac)
-                node_mac_to_name[node_mac] = db_name or nickname or node.get("device_model", node_mac)
+                node_mac_to_name[node_mac] = (
+                    db_name or nickname or node.get("device_model", node_mac)
+                )
         else:
             cloud_nodes = deco_service.get_nodes_with_details()
             for nd in cloud_nodes:
@@ -1147,15 +1279,20 @@ def get_topology_graph() -> Response:
                     continue
                 mac_clean = cloud_mac_raw.lower().replace("-", "").replace(":", "")
                 if len(mac_clean) == 12:
-                    node_mac = "-".join(mac_clean[i:i+2].upper() for i in range(0, 12, 2))
+                    node_mac = "-".join(
+                        mac_clean[i : i + 2].upper() for i in range(0, 12, 2)
+                    )
                 else:
                     node_mac = cloud_mac_raw
-                node_mac_to_name[node_mac] = nd.get("node_name", nd.get("raw_data", {}).get("alias", node_mac))
+                node_mac_to_name[node_mac] = nd.get(
+                    "node_name", nd.get("raw_data", {}).get("alias", node_mac)
+                )
 
         # 2026-03-11: Fetch Chester 5G signal data for tower/band info
         chester_info = {}
         try:
             from routes.chester import chester_service as _chester_svc
+
             if _chester_svc:
                 chester_info = _chester_svc.get_system_info()
         except Exception as e:
@@ -1175,13 +1312,16 @@ def get_topology_graph() -> Response:
 
         # 2026-03-11: Build clean band labels for the tower-to-waveform link
         import re as _re
+
         ca_bands = chester_info.get("ca_band", [])
         conn_type_str = chester_info.get("connection_type", "NR5G-SA")
         band_str = chester_info.get("band", "")
         tower_bands = []
         for cab in ca_bands:
             # Extract just the band name (e.g. "NR5G BAND 41") from raw AT output
-            band_matches = _re.findall(r'((?:NR5G|LTE)\s+BAND\s+\d+)', str(cab), _re.IGNORECASE)
+            band_matches = _re.findall(
+                r"((?:NR5G|LTE)\s+BAND\s+\d+)", str(cab), _re.IGNORECASE
+            )
             if band_matches:
                 for bm in band_matches:
                     clean = bm.strip()
@@ -1218,11 +1358,16 @@ def get_topology_graph() -> Response:
         band_edge_label = conn_type_str
         if tower_bands:
             band_edge_label = "\n".join(tower_bands)
-        G.add_edge("tower", "waveform", connection_type="5g_tower",
-                   label=band_edge_label)
+        G.add_edge(
+            "tower", "waveform", connection_type="5g_tower", label=band_edge_label
+        )
         # Waveform ↔ Chester (coax/cable)
-        G.add_edge("waveform", "chester", connection_type="wired",
-                   label="Coax" if not signal_label else signal_label)
+        G.add_edge(
+            "waveform",
+            "chester",
+            connection_type="wired",
+            label="Coax" if not signal_label else signal_label,
+        )
         # Chester ↔ Deco Office (wired ethernet)
         # Add Deco nodes
         deco_macs = list(node_mac_to_name.keys())
@@ -1240,8 +1385,7 @@ def get_topology_graph() -> Response:
 
         # Chester → master Deco (wired)
         if master_mac:
-            G.add_edge("chester", master_mac, connection_type="wired",
-                       label="Ethernet")
+            G.add_edge("chester", master_mac, connection_type="wired", label="Ethernet")
 
         # 2026-03-11: Connect non-master Decos — check if wired or mesh backhaul
         # Build lookup of node connection info from local API data
@@ -1262,15 +1406,23 @@ def get_topology_graph() -> Response:
                 # or known hardwired node (Dining Room is hardwired to Office)
                 is_wired = (
                     "wired" in ct_list
-                    or (ct_list and all(c not in ("band2_4", "band5", "band6") for c in ct_list))
+                    or (
+                        ct_list
+                        and all(c not in ("band2_4", "band5", "band6") for c in ct_list)
+                    )
                     or "dining" in node_name_lower
                 )
                 if is_wired:
-                    G.add_edge(master_mac, node_mac, connection_type="wired",
-                               label="Ethernet")
+                    G.add_edge(
+                        master_mac, node_mac, connection_type="wired", label="Ethernet"
+                    )
                 else:
-                    G.add_edge(master_mac, node_mac, connection_type="mesh_backhaul",
-                               label="Mesh")
+                    G.add_edge(
+                        master_mac,
+                        node_mac,
+                        connection_type="mesh_backhaul",
+                        label="Mesh",
+                    )
 
         # Add client devices
         conn_colors = {
@@ -1284,10 +1436,12 @@ def get_topology_graph() -> Response:
         for node_mac, clients in node_clients.items():
             for c in clients:
                 raw_mac = c.get("mac", "")
-                mac_clean = raw_mac.lower().replace("-", "").replace(":", "").replace(" ", "")
+                mac_clean = (
+                    raw_mac.lower().replace("-", "").replace(":", "").replace(" ", "")
+                )
                 if len(mac_clean) != 12:
                     continue
-                normalized = ":".join(mac_clean[i:i+2] for i in range(0, 12, 2))
+                normalized = ":".join(mac_clean[i : i + 2] for i in range(0, 12, 2))
 
                 dc_name = c.get("name", "")
                 try:
@@ -1307,7 +1461,7 @@ def get_topology_graph() -> Response:
                         with deco_service._device_repo.db.get_connection() as db_conn:
                             row = db_conn.execute(
                                 "SELECT current_ip FROM network_devices WHERE LOWER(mac_address) = ?",
-                                (normalized,)
+                                (normalized,),
                             ).fetchone()
                             if row and row[0]:
                                 ip_addr = row[0]
@@ -1321,15 +1475,18 @@ def get_topology_graph() -> Response:
                     label_parts.append(ip_addr)
                 label_parts.append(normalized)
 
-                G.add_node(normalized,
-                           label="\n".join(label_parts),
-                           node_type="device",
-                           online=is_online,
-                           connection_type=conn_type)
+                G.add_node(
+                    normalized,
+                    label="\n".join(label_parts),
+                    node_type="device",
+                    online=is_online,
+                    connection_type=conn_type,
+                )
                 G.add_edge(node_mac, normalized, connection_type=conn_type)
 
         # 2026-03-11: Horizontal layout — tower on left, devices on right
         import math
+
         pos = {}
         n_decos = len(deco_macs)
 
@@ -1356,28 +1513,53 @@ def get_topology_graph() -> Response:
                 deco_pos = pos.get(node_mac, (deco_x, 0))
                 for idx, c in enumerate(clients):
                     raw_mac = c.get("mac", "")
-                    mac_clean = raw_mac.lower().replace("-", "").replace(":", "").replace(" ", "")
+                    mac_clean = (
+                        raw_mac.lower()
+                        .replace("-", "")
+                        .replace(":", "")
+                        .replace(" ", "")
+                    )
                     if len(mac_clean) == 12:
-                        normalized = ":".join(mac_clean[i:i+2] for i in range(0, 12, 2))
-                        angle_offset = -math.pi / 3 + (2 * math.pi / 3) * idx / max(len(clients) - 1, 1)
+                        normalized = ":".join(
+                            mac_clean[i : i + 2] for i in range(0, 12, 2)
+                        )
+                        angle_offset = -math.pi / 3 + (2 * math.pi / 3) * idx / max(
+                            len(clients) - 1, 1
+                        )
                         seed_pos[normalized] = (
                             deco_pos[0] + 3.0,
                             deco_pos[1] + 2.0 * math.sin(angle_offset),
                         )
-            pos = nx.spring_layout(G, pos=seed_pos, fixed=infra_nodes, k=1.5, iterations=50, seed=42)
+            pos = nx.spring_layout(
+                G, pos=seed_pos, fixed=infra_nodes, k=1.5, iterations=50, seed=42
+            )
 
         # Draw the graph — wide for horizontal layout
         fig, ax = plt.subplots(1, 1, figsize=(28, 14))
-        fig.patch.set_facecolor('#f3f6fa')
-        ax.set_facecolor('#f3f6fa')
+        fig.patch.set_facecolor("#f3f6fa")
+        ax.set_facecolor("#f3f6fa")
 
         # Categorize nodes
-        tower_nodes = [n for n, d in G.nodes(data=True) if d.get("node_type") == "tower"]
-        waveform_nodes = [n for n, d in G.nodes(data=True) if d.get("node_type") == "waveform"]
-        chester_nodes = [n for n, d in G.nodes(data=True) if d.get("node_type") == "chester"]
+        tower_nodes = [
+            n for n, d in G.nodes(data=True) if d.get("node_type") == "tower"
+        ]
+        waveform_nodes = [
+            n for n, d in G.nodes(data=True) if d.get("node_type") == "waveform"
+        ]
+        chester_nodes = [
+            n for n, d in G.nodes(data=True) if d.get("node_type") == "chester"
+        ]
         deco_nodes = [n for n, d in G.nodes(data=True) if d.get("node_type") == "deco"]
-        online_devices = [n for n, d in G.nodes(data=True) if d.get("node_type") == "device" and d.get("online")]
-        offline_devices = [n for n, d in G.nodes(data=True) if d.get("node_type") == "device" and not d.get("online")]
+        online_devices = [
+            n
+            for n, d in G.nodes(data=True)
+            if d.get("node_type") == "device" and d.get("online")
+        ]
+        offline_devices = [
+            n
+            for n, d in G.nodes(data=True)
+            if d.get("node_type") == "device" and not d.get("online")
+        ]
 
         # Draw edges with connection type colors
         infra_edge_labels = []  # collect for manual placement
@@ -1386,9 +1568,16 @@ def get_topology_graph() -> Response:
             color = conn_colors.get(ct, "#B0BEC5")
             linewidth = 1.2
             linestyle = "-" if ct else "--"
-            nx.draw_networkx_edges(G, pos, edgelist=[(u, v)],
-                                   edge_color=color, width=linewidth,
-                                   style=linestyle, alpha=0.7, ax=ax)
+            nx.draw_networkx_edges(
+                G,
+                pos,
+                edgelist=[(u, v)],
+                edge_color=color,
+                width=linewidth,
+                style=linestyle,
+                alpha=0.7,
+                ax=ax,
+            )
             elabel = edata.get("label", "")
             if elabel:
                 infra_edge_labels.append((u, v, elabel))
@@ -1398,38 +1587,92 @@ def get_topology_graph() -> Response:
             ux, uy = pos[u]
             vx, vy = pos[v]
             mx, my = (ux + vx) / 2, (uy + vy) / 2
-            ax.text(mx, my + 0.35, label_text,
-                    fontsize=7, color="#4A148C", fontweight="bold",
-                    ha="center", va="bottom", rotation=0,
-                    bbox=dict(boxstyle="round,pad=0.3",
-                              facecolor="white", alpha=0.9,
-                              edgecolor="#CE93D8"))
+            ax.text(
+                mx,
+                my + 0.35,
+                label_text,
+                fontsize=7,
+                color="#4A148C",
+                fontweight="bold",
+                ha="center",
+                va="bottom",
+                rotation=0,
+                bbox=dict(
+                    boxstyle="round,pad=0.3",
+                    facecolor="white",
+                    alpha=0.9,
+                    edgecolor="#CE93D8",
+                ),
+            )
 
         # Draw nodes — infrastructure chain
-        nx.draw_networkx_nodes(G, pos, nodelist=tower_nodes,
-                               node_color="#9C27B0", node_size=1000,
-                               node_shape="^", edgecolors="#6A1B9A",
-                               linewidths=2, ax=ax)
-        nx.draw_networkx_nodes(G, pos, nodelist=waveform_nodes,
-                               node_color="#E91E63", node_size=700,
-                               node_shape="d", edgecolors="#AD1457",
-                               linewidths=2, ax=ax)
-        nx.draw_networkx_nodes(G, pos, nodelist=chester_nodes,
-                               node_color="#FF6F00", node_size=900,
-                               node_shape="s", edgecolors="#E65100",
-                               linewidths=2, ax=ax)
-        nx.draw_networkx_nodes(G, pos, nodelist=deco_nodes,
-                               node_color="#1E8B52", node_size=600,
-                               node_shape="h", edgecolors="#145E37",
-                               linewidths=2, ax=ax)
-        nx.draw_networkx_nodes(G, pos, nodelist=online_devices,
-                               node_color="#42A5F5", node_size=200,
-                               node_shape="o", edgecolors="#1565C0",
-                               linewidths=1, ax=ax)
-        nx.draw_networkx_nodes(G, pos, nodelist=offline_devices,
-                               node_color="#BDBDBD", node_size=150,
-                               node_shape="o", edgecolors="#757575",
-                               linewidths=1, alpha=0.5, ax=ax)
+        nx.draw_networkx_nodes(
+            G,
+            pos,
+            nodelist=tower_nodes,
+            node_color="#9C27B0",
+            node_size=1000,
+            node_shape="^",
+            edgecolors="#6A1B9A",
+            linewidths=2,
+            ax=ax,
+        )
+        nx.draw_networkx_nodes(
+            G,
+            pos,
+            nodelist=waveform_nodes,
+            node_color="#E91E63",
+            node_size=700,
+            node_shape="d",
+            edgecolors="#AD1457",
+            linewidths=2,
+            ax=ax,
+        )
+        nx.draw_networkx_nodes(
+            G,
+            pos,
+            nodelist=chester_nodes,
+            node_color="#FF6F00",
+            node_size=900,
+            node_shape="s",
+            edgecolors="#E65100",
+            linewidths=2,
+            ax=ax,
+        )
+        nx.draw_networkx_nodes(
+            G,
+            pos,
+            nodelist=deco_nodes,
+            node_color="#1E8B52",
+            node_size=600,
+            node_shape="h",
+            edgecolors="#145E37",
+            linewidths=2,
+            ax=ax,
+        )
+        nx.draw_networkx_nodes(
+            G,
+            pos,
+            nodelist=online_devices,
+            node_color="#42A5F5",
+            node_size=200,
+            node_shape="o",
+            edgecolors="#1565C0",
+            linewidths=1,
+            ax=ax,
+        )
+        nx.draw_networkx_nodes(
+            G,
+            pos,
+            nodelist=offline_devices,
+            node_color="#BDBDBD",
+            node_size=150,
+            node_shape="o",
+            edgecolors="#757575",
+            linewidths=1,
+            alpha=0.5,
+            ax=ax,
+        )
 
         # 2026-03-11: Draw infrastructure labels with ax.text for precise control
         for node_id, y_off, fsize, fcolor, bg_color in [
@@ -1440,31 +1683,61 @@ def get_topology_graph() -> Response:
             if node_id in pos:
                 lx, ly = pos[node_id]
                 label = G.nodes[node_id].get("label", node_id)
-                ax.text(lx, ly + y_off, label,
-                        fontsize=fsize, color=fcolor, fontweight="bold",
-                        ha="center", va="top", rotation=0,
-                        bbox=dict(boxstyle="round,pad=0.3",
-                                  facecolor=bg_color, alpha=0.9,
-                                  edgecolor=fcolor, linewidth=0.5))
+                ax.text(
+                    lx,
+                    ly + y_off,
+                    label,
+                    fontsize=fsize,
+                    color=fcolor,
+                    fontweight="bold",
+                    ha="center",
+                    va="top",
+                    rotation=0,
+                    bbox=dict(
+                        boxstyle="round,pad=0.3",
+                        facecolor=bg_color,
+                        alpha=0.9,
+                        edgecolor=fcolor,
+                        linewidth=0.5,
+                    ),
+                )
 
         # Deco labels below nodes with background
         for n in deco_nodes:
             dx, dy = pos[n]
             label = G.nodes[n].get("label", n)
-            ax.text(dx, dy - 0.45, label,
-                    fontsize=9, color="#0f1a2a", fontweight="bold",
-                    ha="center", va="top", rotation=0,
-                    bbox=dict(boxstyle="round,pad=0.2",
-                              facecolor="#E8F5E9", alpha=0.9,
-                              edgecolor="#1E8B52", linewidth=0.5))
+            ax.text(
+                dx,
+                dy - 0.45,
+                label,
+                fontsize=9,
+                color="#0f1a2a",
+                fontweight="bold",
+                ha="center",
+                va="top",
+                rotation=0,
+                bbox=dict(
+                    boxstyle="round,pad=0.2",
+                    facecolor="#E8F5E9",
+                    alpha=0.9,
+                    edgecolor="#1E8B52",
+                    linewidth=0.5,
+                ),
+            )
 
         # Device labels offset below
         device_labels = {}
         for n in online_devices + offline_devices:
             device_labels[n] = G.nodes[n].get("label", n)
         device_label_pos = {n: (pos[n][0], pos[n][1] - 0.30) for n in device_labels}
-        nx.draw_networkx_labels(G, device_label_pos, labels=device_labels,
-                                font_size=5.5, font_color="#37474F", ax=ax)
+        nx.draw_networkx_labels(
+            G,
+            device_label_pos,
+            labels=device_labels,
+            font_size=5.5,
+            font_color="#37474F",
+            ax=ax,
+        )
 
         # Legend
         legend_items = [
@@ -1481,13 +1754,24 @@ def get_topology_graph() -> Response:
             mpatches.Patch(color="#283593", label="6 GHz WiFi"),
             mpatches.Patch(color="#C62828", label="Wired"),
         ]
-        ax.legend(handles=legend_items, loc="upper left", fontsize=7,
-                  framealpha=0.9, fancybox=True, ncol=2)
+        ax.legend(
+            handles=legend_items,
+            loc="upper left",
+            fontsize=7,
+            framealpha=0.9,
+            fancybox=True,
+            ncol=2,
+        )
 
-        ax.set_title(f"Network Topology — {conn_type_str} | "
-                     f"{len(deco_nodes)} Deco Nodes, "
-                     f"{len(online_devices) + len(offline_devices)} Devices",
-                     fontsize=14, fontweight="bold", color="#0f1a2a", pad=15)
+        ax.set_title(
+            f"Network Topology — {conn_type_str} | "
+            f"{len(deco_nodes)} Deco Nodes, "
+            f"{len(online_devices) + len(offline_devices)} Devices",
+            fontsize=14,
+            fontweight="bold",
+            color="#0f1a2a",
+            pad=15,
+        )
         ax.axis("off")
         plt.tight_layout()
 
@@ -1506,4 +1790,6 @@ def get_topology_graph() -> Response:
 
     except Exception as e:
         logger.error(f"Failed to generate topology graph: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to generate topology graph: {str(e)}")
+        raise HTTPException(
+            status_code=500, detail=f"Failed to generate topology graph: {str(e)}"
+        )

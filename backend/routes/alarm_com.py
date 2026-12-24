@@ -46,6 +46,7 @@ def set_db(database):
 
 # 2026-03-12: Extracted _get_setting/_set_setting to utils.py for reuse
 from utils import get_setting as _get_setting_impl, set_setting as _set_setting_impl
+
 # 2026-03-12: Encrypted credential storage
 from utils import store_encrypted_setting, load_encrypted_setting
 
@@ -114,6 +115,7 @@ def load_alarm_com_credentials_on_startup():
 
 
 # --- Credential endpoints ---
+
 
 @router.post("/credentials")
 def save_alarm_com_credentials(creds: AlarmComCredentials) -> Dict[str, Any]:
@@ -188,21 +190,23 @@ def _persist_two_factor_cookie(cookie: str) -> None:
 
 @router.post("/otp/submit")
 async def submit_otp(body: OtpSubmit) -> Dict[str, Any]:
-    """Submit OTP code. Returns 2FA cookie on success (save for future logins)."""
+    """Submit OTP code. On success the 2FA cookie is stored for future logins, not returned."""
     if alarm_com_client is None:
         raise HTTPException(status_code=500, detail="Alarm.com client not initialized")
     try:
         result = await alarm_com_client.submit_otp(body.code, body.method)
         # Persist the 2FA cookie so future restarts don't need OTP again
         # 2026-03-12: Use encrypted storage
-        if result.get("two_factor_cookie"):
-            await asyncio.to_thread(_persist_two_factor_cookie, result["two_factor_cookie"])
+        cookie = result.pop("two_factor_cookie", None)
+        if cookie:
+            await asyncio.to_thread(_persist_two_factor_cookie, cookie)
         return result
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
 
 # --- Device endpoints ---
+
 
 @router.get("/devices")
 async def get_all_devices() -> Dict[str, Any]:

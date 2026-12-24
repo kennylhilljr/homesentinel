@@ -6,8 +6,11 @@ Endpoints for managing Deco/Chester/HiBoost credentials
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Optional, Dict, Any
+import ipaddress
 import logging
 import os
+import socket
+from urllib.parse import urlsplit
 from routes.hiboost import require_hiboost_enabled
 
 logger = logging.getLogger(__name__)
@@ -65,6 +68,7 @@ def set_hiboost_client(client):
 # 2026-03-12: Extracted _get_setting/_set_setting to utils.py for reuse
 from services import availability
 from utils import get_setting as _get_setting_impl, set_setting as _set_setting_impl
+
 # 2026-03-12: Encrypted credential storage
 from utils import store_encrypted_setting, load_encrypted_setting
 
@@ -93,6 +97,57 @@ def _set_setting(key: str, value: str):
         raise HTTPException(status_code=500, detail=f"Failed to save setting: {e}")
 
 
+def _local_address(endpoint: Optional[str]) -> str:
+    """The saved address of the main Deco, else DECO_LOCAL_ENDPOINT, else the client's own."""
+    from services.deco_client import DecoClient
+
+    return (
+        endpoint
+        or os.getenv("DECO_LOCAL_ENDPOINT", "")
+        or DecoClient.DEFAULT_LOCAL_ENDPOINT
+    )
+
+
+def _use_cloud(local_endpoint: Optional[str]) -> None:
+    deco_client.use_cloud = True
+    deco_client.active_endpoint = deco_client.cloud_endpoint
+    deco_client.verify_ssl = True
+    # Node, rename and mesh calls go to the router itself in cloud mode too.
+    deco_client.local_endpoint = _local_address(local_endpoint)
+
+
+def _check_local_endpoint(endpoint: Optional[str]) -> None:
+    """Refuse an address that is not a plain http(s) address of a device on the LAN."""
+    if not endpoint:
+        return
+    problem = HTTPException(
+        status_code=400,
+        detail="The local endpoint must be the http or https address of a device on "
+        "your network, such as http://192.168.1.1",
+    )
+    try:
+        url = urlsplit(endpoint)
+        host, port = url.hostname, url.port
+        plain = url.path in ("", "/") and "@" not in url.netloc
+        if url.scheme not in ("http", "https") or not host or not plain:
+            raise problem
+        if "?" in endpoint or "#" in endpoint:
+            raise problem
+        found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        addresses = [ipaddress.ip_address(entry[4][0]) for entry in found]
+    except (OSError, ValueError):
+        raise problem from None
+    for address in addresses:
+        if (
+            not address.is_private
+            or address.is_loopback
+            or address.is_link_local
+            or address.is_unspecified
+            or address.is_multicast
+        ):
+            raise problem
+
+
 def load_deco_credentials_on_startup():
     """Load Deco credentials — env vars take priority over DB.
 
@@ -113,16 +168,14 @@ def load_deco_credentials_on_startup():
         deco_client.password = env_pass
         mode = env_mode or "cloud"
         if mode == "local":
-            local_ep = env_endpoint or deco_client.DEFAULT_LOCAL_ENDPOINT
+            local_ep = _local_address(env_endpoint)
             deco_client.use_cloud = False
             deco_client.active_endpoint = local_ep
             deco_client.local_endpoint = local_ep
             deco_client.verify_ssl = False
             deco_client.username = "admin"
         else:
-            deco_client.use_cloud = True
-            deco_client.active_endpoint = deco_client.cloud_endpoint
-            deco_client.verify_ssl = True
+            _use_cloud(env_endpoint)
         logger.info(f"Loaded Deco credentials from environment (mode: {mode})")
         return
 
@@ -144,7 +197,8 @@ def load_deco_credentials_on_startup():
 
         mode = creds.get("mode", "cloud")
         if mode == "local":
-            local_ep = creds.get("local_endpoint", deco_client.DEFAULT_LOCAL_ENDPOINT)
+            # Older versions saved null here when the field was left empty.
+            local_ep = _local_address(creds.get("local_endpoint"))
             deco_client.use_cloud = False
             deco_client.active_endpoint = local_ep
             deco_client.local_endpoint = local_ep
@@ -152,9 +206,7 @@ def load_deco_credentials_on_startup():
             # Local Deco API always uses "admin" as the username, not the cloud email
             deco_client.username = "admin"
         else:
-            deco_client.use_cloud = True
-            deco_client.active_endpoint = deco_client.cloud_endpoint
-            deco_client.verify_ssl = True
+            _use_cloud(creds.get("local_endpoint"))
 
         logger.info(f"Loaded Deco credentials from database (mode: {mode}, encrypted)")
     except Exception as e:
@@ -215,6 +267,7 @@ def save_deco_credentials(creds: DecoCredentials) -> Dict[str, Any]:
     availability.reset()
     if deco_client is None:
         raise HTTPException(status_code=500, detail="Deco client not initialized")
+    _check_local_endpoint(creds.local_endpoint)
 
     # 2026-03-12: Save to database with encryption
     creds_data = {
@@ -231,20 +284,21 @@ def save_deco_credentials(creds: DecoCredentials) -> Dict[str, Any]:
     deco_client.password = creds.password
 
     if creds.mode == "local":
-        local_ep = creds.local_endpoint or deco_client.DEFAULT_LOCAL_ENDPOINT
+        local_ep = _local_address(creds.local_endpoint)
         deco_client.use_cloud = False
         deco_client.active_endpoint = local_ep
         deco_client.local_endpoint = local_ep
         deco_client.verify_ssl = False
         deco_client.username = "admin"
     else:
-        deco_client.use_cloud = True
-        deco_client.active_endpoint = deco_client.cloud_endpoint
-        deco_client.verify_ssl = True
+        _use_cloud(creds.local_endpoint)
 
-    # Clear any existing session
+    # Clear any existing session, cloud and local. The local one belongs to the old address.
     deco_client._session_token = None
     deco_client._token_expiry = None
+    deco_client._stok = ""
+    deco_client._sysauth = ""
+    deco_client._local_logged = False
 
     return {
         "success": True,
@@ -266,12 +320,17 @@ def get_deco_status() -> Dict[str, Any]:
         }
 
     has_credentials = bool(deco_client.username and deco_client.password)
+    # Only an address somebody chose, so that saving the form does not store a default.
+    local = deco_client.local_endpoint
+    if local == deco_client.DEFAULT_LOCAL_ENDPOINT:
+        local = None
     return {
         **availability.status(deco_client.active_endpoint, deco_client.local_endpoint),
         "configured": has_credentials,
         "authenticated": deco_client.is_authenticated(),
         "mode": "cloud" if deco_client.use_cloud else "local",
         "endpoint": deco_client.active_endpoint,
+        "local_endpoint": local or None,
         "username": deco_client.username if has_credentials else None,
     }
 
@@ -280,14 +339,33 @@ def get_deco_status() -> Dict[str, Any]:
 def test_deco_connection(creds: DecoCredentials) -> Dict[str, Any]:
     """Test Deco connection with provided credentials"""
     availability.reset()
-    from services.deco_client import DecoClient, InvalidCredentialsError, APIConnectionError
+    from services.deco_client import (
+        DecoClient,
+        InvalidCredentialsError,
+        APIConnectionError,
+    )
 
+    def failure(kind: str, error: Exception) -> Dict[str, Any]:
+        # A local error can quote what the address answered, and the caller chose the
+        # address. Leave it out, so this cannot be used to read other services.
+        message = f"{kind}: {error}" if creds.mode == "cloud" else f"{kind}."
+        return {"success": False, "message": message, "mode": creds.mode}
+
+    _check_local_endpoint(creds.local_endpoint)
+    address = _local_address(creds.local_endpoint)
+    if creds.mode == "local" and not address:
+        return {
+            "success": False,
+            "message": "Enter the address of the main Deco, or set DECO_LOCAL_ENDPOINT.",
+            "mode": creds.mode,
+        }
     try:
         test_client = DecoClient(
             use_cloud=(creds.mode == "cloud"),
-            local_endpoint=creds.local_endpoint or DecoClient.DEFAULT_LOCAL_ENDPOINT,
+            local_endpoint=address,
             verify_ssl=(creds.mode == "cloud"),
         )
+        test_client._http_session.max_redirects = 0
         test_client.authenticate(creds.username, creds.password)
         test_client.close()
 
@@ -297,23 +375,11 @@ def test_deco_connection(creds: DecoCredentials) -> Dict[str, Any]:
             "mode": creds.mode,
         }
     except InvalidCredentialsError as e:
-        return {
-            "success": False,
-            "message": f"Authentication failed: {e}",
-            "mode": creds.mode,
-        }
+        return failure("Authentication failed", e)
     except APIConnectionError as e:
-        return {
-            "success": False,
-            "message": f"Connection failed: {e}",
-            "mode": creds.mode,
-        }
+        return failure("Connection failed", e)
     except Exception as e:
-        return {
-            "success": False,
-            "message": f"Error: {e}",
-            "mode": creds.mode,
-        }
+        return failure("Error", e)
 
 
 @router.post("/chester/credentials")
@@ -366,7 +432,9 @@ def get_chester_status() -> Dict[str, Any]:
     return {
         **availability.status(chester_client.base_url),
         "configured": has_credentials,
-        "authenticated": not chester_client._needs_login() if has_credentials else False,
+        "authenticated": not chester_client._needs_login()
+        if has_credentials
+        else False,
         "host": chester_client.host,
         "endpoint": chester_client.base_url,
         "username": chester_client.username if has_credentials else None,
@@ -409,6 +477,7 @@ def test_chester_connection(creds: ChesterCredentials) -> Dict[str, Any]:
 
 
 # ── HiBoost Settings ─────────────────────────────────────────────────────────
+
 
 def load_hiboost_credentials_on_startup():
     """Load HiBoost credentials — env vars take priority over DB."""
@@ -470,7 +539,9 @@ def get_hiboost_settings_status() -> Dict[str, Any]:
     return {
         **availability.status(hiboost_client.api_url),
         "configured": has_credentials,
-        "authenticated": not hiboost_client._needs_login() if has_credentials else False,
+        "authenticated": not hiboost_client._needs_login()
+        if has_credentials
+        else False,
         "account": hiboost_client.account if has_credentials else None,
     }
 

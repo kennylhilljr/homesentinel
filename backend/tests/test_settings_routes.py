@@ -1,0 +1,188 @@
+"""Saving, loading and testing integration credentials over HTTP."""
+
+import socket
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+from fastapi.testclient import TestClient
+
+import main
+from db import Database
+from routes import alarm_com as alarm_routes
+from routes import settings as settings_routes
+from services.deco_client import APIConnectionError, DecoClient
+from utils import load_encrypted_setting, store_encrypted_setting
+
+LOGIN = {"username": "owner@example.com", "password": "not-a-real-password"}
+
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    monkeypatch.setattr("middleware.auth.HOMESENTINEL_API_KEY", "")
+    for name in ("USERNAME", "PASSWORD", "MODE", "LOCAL_ENDPOINT"):
+        monkeypatch.delenv(f"DECO_{name}", raising=False)
+    database = Database(str(tmp_path / "test.db"))
+    database.run_migrations()
+    monkeypatch.setattr(settings_routes, "db", database)
+    monkeypatch.setattr(settings_routes, "deco_client", DecoClient())
+    yield database
+    database.close()
+
+
+@pytest.fixture
+def client(db):
+    return TestClient(main.app)
+
+
+def _restart(monkeypatch):
+    fresh = DecoClient()
+    monkeypatch.setattr(settings_routes, "deco_client", fresh)
+    settings_routes.load_deco_credentials_on_startup()
+    return fresh
+
+
+def test_local_mode_without_an_address_survives_a_restart(client, monkeypatch):
+    saved = client.post(
+        "/api/settings/deco/credentials",
+        json={**LOGIN, "mode": "local", "local_endpoint": None},
+    )
+    assert saved.status_code == 200
+    deco = _restart(monkeypatch)
+    assert deco.use_cloud is False
+    assert deco.local_endpoint == DecoClient.DEFAULT_LOCAL_ENDPOINT
+    assert deco.active_endpoint == DecoClient.DEFAULT_LOCAL_ENDPOINT
+
+
+def test_cloud_mode_keeps_the_local_address(db, monkeypatch):
+    """Cloud mode still signs in to the router itself for node and topology calls."""
+    creds = {**LOGIN, "mode": "cloud", "local_endpoint": "http://192.168.50.1"}
+    with db.get_connection() as conn:
+        store_encrypted_setting(conn, "deco_credentials", creds)
+    deco = _restart(monkeypatch)
+    assert deco.use_cloud is True
+    assert deco.local_endpoint == "http://192.168.50.1"
+
+    monkeypatch.setenv("DECO_USERNAME", LOGIN["username"])
+    monkeypatch.setenv("DECO_PASSWORD", LOGIN["password"])
+    monkeypatch.setenv("DECO_LOCAL_ENDPOINT", "http://192.168.60.1")
+    assert _restart(monkeypatch).local_endpoint == "http://192.168.60.1"
+
+
+@pytest.mark.parametrize("mode", ["cloud", "local"])
+def test_a_blank_address_falls_back_to_the_environment(client, monkeypatch, mode):
+    """Clearing the field also ends the use of the address saved before."""
+    monkeypatch.setenv("DECO_LOCAL_ENDPOINT", "http://192.168.60.1")
+    for address in ("http://192.168.50.1", None):
+        body = {**LOGIN, "mode": mode, "local_endpoint": address}
+        client.post("/api/settings/deco/credentials", json=body)
+        expected = address or "http://192.168.60.1"
+        assert settings_routes.deco_client.local_endpoint == expected
+        status = client.get("/api/settings/deco/status").json()
+        assert status["local_endpoint"] == expected
+        assert _restart(monkeypatch).local_endpoint == expected
+
+
+def test_status_does_not_offer_a_default_address(client):
+    assert client.get("/api/settings/deco/status").json()["local_endpoint"] is None
+
+
+def test_a_local_test_without_an_address_sends_nothing(client, monkeypatch):
+    login = MagicMock()
+    monkeypatch.setattr(DecoClient, "authenticate", login)
+    monkeypatch.setattr(DecoClient, "DEFAULT_LOCAL_ENDPOINT", "")
+    body = {**LOGIN, "mode": "local", "local_endpoint": None}
+    reply = client.post("/api/settings/deco/test", json=body).json()
+    assert reply["success"] is False
+    assert "DECO_LOCAL_ENDPOINT" in reply["message"]
+    login.assert_not_called()
+
+
+def test_saving_credentials_ends_the_local_session(client):
+    deco = settings_routes.deco_client
+    deco._stok, deco._sysauth, deco._local_logged = "old", "old", True
+    client.post(
+        "/api/settings/deco/credentials",
+        json={**LOGIN, "mode": "local", "local_endpoint": "http://192.168.50.1"},
+    )
+    assert (deco._stok, deco._sysauth, deco._local_logged) == ("", "", False)
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "ftp://192.168.50.1",
+        "http://192.168.50.1/admin",
+        "http://192.168.50.1?x=1",
+        "http://192.168.50.1#x",
+        "http://user@192.168.50.1",
+        "http://127.0.0.1:2026",
+        "http://169.254.169.254",
+        "http://0.0.0.0",
+        "http://8.8.8.8",
+        "http://[::1]",
+        "http://192.168.50.1:port",
+        "192.168.50.1",
+    ],
+)
+@pytest.mark.parametrize("route", ["test", "credentials"])
+def test_an_address_outside_the_lan_is_refused(client, monkeypatch, route, endpoint):
+    login = MagicMock()
+    monkeypatch.setattr(DecoClient, "authenticate", login)
+    body = {**LOGIN, "mode": "local", "local_endpoint": endpoint}
+    response = client.post(f"/api/settings/deco/{route}", json=body)
+    assert response.status_code == 400
+    login.assert_not_called()
+
+
+@pytest.mark.parametrize("address, status", [("192.168.50.1", 200), ("8.8.8.8", 400)])
+def test_a_name_is_judged_by_its_address(client, monkeypatch, address, status):
+    found = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 80))]
+    monkeypatch.setattr(settings_routes.socket, "getaddrinfo", lambda *a, **k: found)
+    monkeypatch.setattr(DecoClient, "authenticate", MagicMock())
+    body = {**LOGIN, "mode": "local", "local_endpoint": "http://deco.example"}
+    assert client.post("/api/settings/deco/test", json=body).status_code == status
+
+
+def test_a_failed_local_test_does_not_quote_the_answer(client, monkeypatch):
+    seen = []
+
+    def fail(self, username, password):
+        seen.append(self._http_session.max_redirects)
+        raise APIConnectionError("Response: private page")
+
+    monkeypatch.setattr(DecoClient, "authenticate", fail)
+    body = {**LOGIN, "mode": "local", "local_endpoint": "http://192.168.50.1"}
+    reply = client.post("/api/settings/deco/test", json=body).json()
+    assert reply["success"] is False
+    assert reply["message"] == "Connection failed."
+    assert seen == [0]  # and it follows no redirect
+
+
+def test_two_factor_cookie_is_stored_and_not_returned(client, db, monkeypatch):
+    with db.get_connection() as conn:
+        store_encrypted_setting(conn, "alarm_com_credentials", {"username": "owner"})
+    alarm = MagicMock()
+    alarm.submit_otp = AsyncMock(
+        return_value={"success": True, "two_factor_cookie": "cookie-value"}
+    )
+    monkeypatch.setattr(alarm_routes, "alarm_com_client", alarm)
+    monkeypatch.setattr(alarm_routes, "db", db)
+
+    reply = client.post("/api/alarm-com/otp/submit", json={"code": "000000"})
+    assert reply.status_code == 200
+    assert "cookie-value" not in reply.text
+    with db.get_connection() as conn:
+        saved = load_encrypted_setting(conn, "alarm_com_credentials")
+    assert saved["two_factor_cookie"] == "cookie-value"
+
+
+def test_alarm_library_is_installed():
+    """The client imports it inside its methods, so a missing pin shows only at login."""
+    from pyalarmdotcomajax import AlarmController
+    from pyalarmdotcomajax.const import OtpType
+    from pyalarmdotcomajax.exceptions import AuthenticationFailed, OtpRequired
+
+    assert callable(AlarmController)
+    assert issubclass(AuthenticationFailed, Exception)
+    assert issubclass(OtpRequired, Exception)
+    assert len({OtpType.app, OtpType.sms, OtpType.email}) == 3
