@@ -36,8 +36,8 @@ fi
 chmod 600 "$KEY"
 echo ""
 
-# 2. Pin the router host key so the backend's trust-on-first-use store matches
-#    what we verify here.
+# 2. Pin the router host key. The backend connects only to a router whose key
+#    is already in this file.
 mkdir -p "$(dirname "$KNOWN_HOSTS")"
 touch "$KNOWN_HOSTS"
 chmod 600 "$KNOWN_HOSTS"

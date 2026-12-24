@@ -202,9 +202,10 @@ class SpeedTestService:
         except paramiko.BadHostKeyException as e:
             return self._store_error_result(
                 test_id,
-                f"Chester host key changed since it was first trusted "
+                f"Chester host key changed since it was pinned "
                 f"(expected {e.expected_key.get_base64()[:16]}…). If you reflashed the "
-                f"router, remove {creds['known_hosts']} and retry; otherwise investigate.",
+                f"router, remove {creds['known_hosts']} and run "
+                f"./scripts/setup-chester-ssh-key.sh; otherwise investigate.",
                 cellular,
             )
         except paramiko.AuthenticationException as e:

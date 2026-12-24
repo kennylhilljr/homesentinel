@@ -97,7 +97,8 @@ class LocalServiceMonitor:
                 else:
                     service["status"] = "listening"
             else:
-                service["status"] = "down"
+                # Without lsof there is no telling whether it is running.
+                service["status"] = "unknown" if listeners_error else "down"
             service["health_status"] = service["status"]
             services.append(service)
         for listener in listeners:

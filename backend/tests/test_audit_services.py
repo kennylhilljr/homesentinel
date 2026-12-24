@@ -466,6 +466,23 @@ def test_a_rejected_local_session_does_not_log_the_token(monkeypatch, caplog):
     assert "SECRET-TOKEN" not in str(error.value) + caplog.text
 
 
+@pytest.mark.parametrize("step", ["password RSA keys", "auth sequence"])
+def test_a_wrong_local_address_is_named_without_the_reply(monkeypatch, step):
+    client = deco.DecoClient(use_cloud=False, local_endpoint="http://192.0.2.5")
+    keys = mock.Mock(status_code=200)
+    keys.json.return_value = {"result": {"password": ["ab", "01"]}}
+    wrong = mock.Mock(status_code=404, text="<html>REPLY-BODY</html>")
+    wrong.json.side_effect = ValueError("REPLY-BODY")
+    replies = [wrong] if step == "password RSA keys" else [keys, wrong]
+    monkeypatch.setattr(client._http_session, "post", lambda *a, **k: replies.pop(0))
+
+    with pytest.raises(deco.APIConnectionError) as error:
+        client._authenticate_local("admin", "test-password")
+    message = str(error.value)
+    assert step in message and "HTTP 404" in message and "main Deco" in message
+    assert "REPLY-BODY" not in message
+
+
 def test_stale_per_node_clients_expire(monkeypatch):
     client = deco.DecoClient(use_cloud=False, local_endpoint="http://192.0.2.5")
     monkeypatch.setattr(client, "get_topology_local", lambda: {})

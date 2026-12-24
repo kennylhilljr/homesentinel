@@ -335,7 +335,10 @@ class DecoClient:
             self._pwd_ee = pwd_keys[1]
             logger.info(f"Got password RSA key (modulus length: {len(self._pwd_nn)} hex chars)")
         except Exception as e:
-            raise APIConnectionError(f"Failed to get password RSA keys: {type(e).__name__}")
+            raise APIConnectionError(
+                f"Failed to get password RSA keys: HTTP {response.status_code} ({type(e).__name__}). "
+                "Check that the local address is the main Deco's."
+            )
 
         # Step 2: Get sequence number and signature RSA key
         logger.info("Requesting sequence number and signature RSA key")
@@ -355,7 +358,10 @@ class DecoClient:
             self._sig_ee = sig_keys[1]
             logger.info(f"Got sequence number: {self._seq}")
         except Exception as e:
-            raise APIConnectionError(f"Failed to get auth sequence: {type(e).__name__}")
+            raise APIConnectionError(
+                f"Failed to get auth sequence: HTTP {response.status_code} ({type(e).__name__}). "
+                "Check that the local address is the main Deco's."
+            )
 
         # Step 3: Encrypt password and build login request
         crypted_pwd = self._encryption.rsa_encrypt(password, self._pwd_nn, self._pwd_ee)

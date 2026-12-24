@@ -71,11 +71,13 @@ def test_missing_configured_listener_is_down_and_transitions_are_persisted():
     assert second["services"][0]["status"] == "down"
 
 
-def test_timeout_returns_configured_services_as_down():
+def test_timeout_returns_configured_services_as_unknown():
     runner = mock.Mock(side_effect=subprocess.TimeoutExpired("lsof", 3))
     monitor = LocalServiceMonitor(database(), runner=runner)
     result = monitor.snapshot()
-    assert result["summary"]["down"] == 2
+    assert result["summary"]["down"] == 0
+    assert [s["status"] for s in result["services"]] == ["unknown", "unknown"]
+    assert [s["health_status"] for s in result["services"]] == ["unknown", "unknown"]
 
 
 def test_controls_are_disabled_and_allowlisted(monkeypatch):
