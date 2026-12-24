@@ -18,8 +18,13 @@ import main  # noqa: E402
 from middleware import auth as auth_middleware  # noqa: E402
 
 KEY = "s3cr3t-key-value"
-POLICY_VARS = ("HOMESENTINEL_HOST", "HOMESENTINEL_API_KEY", "HOMESENTINEL_ALLOW_INSECURE_BIND", "BACKEND_PORT",
-               "HOMESENTINEL_UI_PORT")
+POLICY_VARS = (
+    "HOMESENTINEL_HOST",
+    "HOMESENTINEL_API_KEY",
+    "HOMESENTINEL_ALLOW_INSECURE_BIND",
+    "BACKEND_PORT",
+    "HOMESENTINEL_UI_PORT",
+)
 
 
 @pytest.fixture
@@ -29,7 +34,9 @@ def calls(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(auth_middleware, "HOMESENTINEL_API_KEY", "")
     recorded = []
-    monkeypatch.setattr(main.uvicorn, "run", lambda *args, **kwargs: recorded.append((args, kwargs)))
+    monkeypatch.setattr(
+        main.uvicorn, "run", lambda *args, **kwargs: recorded.append((args, kwargs))
+    )
     sigterm_handler = signal.getsignal(signal.SIGTERM)
     yield recorded
     signal.signal(signal.SIGTERM, sigterm_handler)
@@ -93,7 +100,9 @@ def test_env_key_not_enforced_by_middleware_is_refused(tmp_path, calls, monkeypa
     assert calls == []
 
 
-def test_non_loopback_with_key_and_certs_starts_without_logging_key(tmp_path, calls, caplog, monkeypatch):
+def test_non_loopback_with_key_and_certs_starts_without_logging_key(
+    tmp_path, calls, caplog, monkeypatch
+):
     _write_certs(tmp_path)
     monkeypatch.setenv("HOMESENTINEL_HOST", "0.0.0.0")
     _enforced_key(monkeypatch, KEY)
@@ -109,7 +118,9 @@ def test_non_loopback_with_key_and_certs_starts_without_logging_key(tmp_path, ca
     assert client.get("/api/devices").status_code == 401
     assert client.get("/api/devices", headers={"X-API-Key": "wrong"}).status_code == 401
     # The configured key gets past auth (the catch-all then answers 404 for an unknown API path).
-    assert client.get("/api/no-such-route", headers={"X-API-Key": KEY}).status_code == 404
+    assert (
+        client.get("/api/no-such-route", headers={"X-API-Key": KEY}).status_code == 404
+    )
 
 
 def test_insecure_override_starts_and_warns(tmp_path, calls, caplog, monkeypatch):
@@ -145,7 +156,9 @@ def _start_server(source, *args, env_extra=None):
     env["BACKEND_PORT"] = str(port)
     env.update(env_extra or {})
     backend_dir = os.path.dirname(os.path.abspath(main.__file__))
-    proc = subprocess.Popen([sys.executable, "-c", source, *args], cwd=backend_dir, env=env)
+    proc = subprocess.Popen(
+        [sys.executable, "-c", source, *args], cwd=backend_dir, env=env
+    )
     return proc, port
 
 
@@ -241,7 +254,9 @@ def _get_status(port, path="/"):
 
 def test_ui_port_serves_the_same_app_over_plain_http(tmp_path):
     ui_port = _free_port()
-    proc, port = _start_server(STUB_SERVER, str(tmp_path), env_extra={"HOMESENTINEL_UI_PORT": str(ui_port)})
+    proc, port = _start_server(
+        STUB_SERVER, str(tmp_path), env_extra={"HOMESENTINEL_UI_PORT": str(ui_port)}
+    )
     try:
         _wait_until_listening(proc, port)
         _wait_until_listening(proc, ui_port)
@@ -259,7 +274,10 @@ def test_sigterm_with_a_stream_open_on_the_ui_port_still_exits_zero(tmp_path):
     marker = tmp_path / "shutdown-ran"
     ui_port = _free_port()
     proc, port = _start_server(
-        SSE_SERVER, str(tmp_path), str(marker), env_extra={"HOMESENTINEL_UI_PORT": str(ui_port)}
+        SSE_SERVER,
+        str(tmp_path),
+        str(marker),
+        env_extra={"HOMESENTINEL_UI_PORT": str(ui_port)},
     )
     conn = None
     try:
@@ -285,7 +303,9 @@ def test_busy_ui_port_does_not_stop_the_backend(tmp_path):
         taken.bind(("127.0.0.1", 0))
         taken.listen()
         ui_port = taken.getsockname()[1]
-        proc, port = _start_server(STUB_SERVER, str(tmp_path), env_extra={"HOMESENTINEL_UI_PORT": str(ui_port)})
+        proc, port = _start_server(
+            STUB_SERVER, str(tmp_path), env_extra={"HOMESENTINEL_UI_PORT": str(ui_port)}
+        )
         try:
             _wait_until_listening(proc, port)
             assert _get_status(port) == 200
@@ -295,3 +315,27 @@ def test_busy_ui_port_does_not_stop_the_backend(tmp_path):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
+
+
+def test_ui_port_is_used_once_it_is_free(tmp_path):
+    """The program that held the port during startup may stop later."""
+    taken = socket.socket()
+    taken.bind(("127.0.0.1", 0))
+    taken.listen()
+    ui_port = taken.getsockname()[1]
+    proc, port = _start_server(
+        STUB_SERVER, str(tmp_path), env_extra={"HOMESENTINEL_UI_PORT": str(ui_port)}
+    )
+    try:
+        _wait_until_listening(proc, port)
+        assert _get_status(port) == 200
+        taken.close()
+        _wait_until_listening(proc, ui_port)
+        assert _get_status(ui_port) == 200
+        proc.send_signal(signal.SIGTERM)
+        assert proc.wait(timeout=30) == 0
+    finally:
+        taken.close()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()

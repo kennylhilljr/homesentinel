@@ -39,7 +39,6 @@ export default function useDevicePolling() {
   const fastIntervalRef = useRef(null);
   const slowIntervalRef = useRef(null);
   const speedIntervalRef = useRef(null);
-  const notifIntervalRef = useRef(null);
   const pollRequestsRef = useRef(new Map());
   // Store polling callbacks in a ref so the visibility handler can restart intervals
   const pollingCallbacksRef = useRef(null);
@@ -260,9 +259,11 @@ export default function useDevicePolling() {
         const response = await pollFetch('/speedtest/insights');
         if (response.ok) {
           const data = await response.json();
-          setAnomalyInsights(data.filter(i => i.insight_type === 'anomaly'));
+          setAnomalyInsights((data.insights || []).filter(i => i.insight_type === 'anomaly'));
         }
-      } catch (error) { /* silent */ }
+      } catch (error) {
+        console.error('Failed to fetch speed insights:', error);
+      }
     };
 
     // 2026-03-12: Fetch daily digest (yesterday's summary)
@@ -361,15 +362,22 @@ export default function useDevicePolling() {
         setUnseenCount(alerts.length);
 
         if ('Notification' in window && Notification.permission === 'granted' && alerts.length > 0) {
+          const ids = [];
           for (const alert of alerts) {
             const msg = alert.alert_type === 'new_device'
               ? `New device detected: ${alert.device_name}`
               : alert.alert_type === 'device_offline'
                 ? `Device offline: ${alert.device_name}`
                 : `Device reconnected: ${alert.device_name}`;
-            try { new Notification('HomeSentinel', { body: msg, icon: '/favicon.ico' }); } catch (e) { /* silent */ }
+            // An alert that could not be shown stays unseen, so another browser can show it.
+            try {
+              new Notification('HomeSentinel', { body: msg, icon: '/favicon.ico' });
+              ids.push(alert.alert_id);
+            } catch (e) {
+              console.warn('Could not show a notification:', e);
+            }
           }
-          const ids = alerts.map(a => a.alert_id);
+          if (ids.length === 0) return;
           await fetch(buildUrl('/events/alerts/mark-seen'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -382,22 +390,19 @@ export default function useDevicePolling() {
     };
 
     pollUnseen();
-    notifIntervalRef.current = setInterval(pollUnseen, 10000);
-    if (pollingCallbacksRef.current) {
-      pollingCallbacksRef.current.notifPoll = pollUnseen;
-    }
-    return () => clearInterval(notifIntervalRef.current);
+    const interval = setInterval(pollUnseen, 10000);
+    return () => clearInterval(interval);
   }, []);
 
-  // 2026-03-12: Pause all polling when the browser tab is hidden to avoid
-  // unnecessary network requests. Resume when the user returns to the tab.
+  // 2026-03-12: Pause polling when the browser tab is hidden to avoid unnecessary
+  // network requests. Resume when the user returns to the tab. The alert poll above
+  // keeps running, because a hidden tab is when a notification is needed.
   useEffect(() => {
     const onVisibility = () => {
       if (document.hidden) {
         clearInterval(fastIntervalRef.current);
         clearInterval(slowIntervalRef.current);
         clearInterval(speedIntervalRef.current);
-        clearInterval(notifIntervalRef.current);
       } else {
         const cbs = pollingCallbacksRef.current;
         if (cbs) {
@@ -410,9 +415,6 @@ export default function useDevicePolling() {
           }
           if (cbs.speedPoll) {
             speedIntervalRef.current = setInterval(cbs.speedPoll, 60000);
-          }
-          if (cbs.notifPoll) {
-            notifIntervalRef.current = setInterval(cbs.notifPoll, 10000);
           }
         }
       }

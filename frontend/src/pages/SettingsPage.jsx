@@ -16,7 +16,7 @@ function SettingsPage({ theme = 'blue-steel', onThemeChange = () => {}, hiboostE
   const [decoMode, setDecoMode] = useState('cloud');
   const [decoUsername, setDecoUsername] = useState('');
   const [decoPassword, setDecoPassword] = useState('');
-  const [localEndpoint, setLocalEndpoint] = useState('http://192.168.12.1:8080');
+  const [localEndpoint, setLocalEndpoint] = useState('');
   const [decoStatus, setDecoStatus] = useState(null);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
@@ -77,6 +77,7 @@ function SettingsPage({ theme = 'blue-steel', onThemeChange = () => {}, hiboostE
         setDecoStatus(data);
         if (data.username) setDecoUsername(data.username);
         if (data.mode) setDecoMode(data.mode);
+        setLocalEndpoint(data.local_endpoint || '');
       }
     } catch (err) {
       console.error('Failed to fetch Deco status:', err);
@@ -109,7 +110,7 @@ function SettingsPage({ theme = 'blue-steel', onThemeChange = () => {}, hiboostE
           username: decoUsername,
           password: decoPassword,
           mode: decoMode,
-          local_endpoint: decoMode === 'local' ? localEndpoint : null,
+          local_endpoint: localEndpoint.trim() || null,
         }),
       });
       if (response.ok) {
@@ -117,7 +118,9 @@ function SettingsPage({ theme = 'blue-steel', onThemeChange = () => {}, hiboostE
         setTestResult({ success: true, message: 'Credentials saved successfully.' });
         pushToast('Deco credentials saved.', 'success');
       } else {
-        setTestResult({ success: false, message: 'Failed to save credentials.' });
+        const { detail } = await response.json().catch(() => ({}));
+        const reason = typeof detail === 'string' ? ` ${detail}` : '';
+        setTestResult({ success: false, message: `Failed to save credentials.${reason}` });
         pushToast('Failed to save Deco credentials.', 'error');
       }
     } catch (err) {
@@ -139,7 +142,7 @@ function SettingsPage({ theme = 'blue-steel', onThemeChange = () => {}, hiboostE
           username: decoUsername,
           password: decoPassword,
           mode: decoMode,
-          local_endpoint: decoMode === 'local' ? localEndpoint : null,
+          local_endpoint: localEndpoint.trim() || null,
         }),
       });
       if (response.ok) {
@@ -150,7 +153,9 @@ function SettingsPage({ theme = 'blue-steel', onThemeChange = () => {}, hiboostE
           data.success ? 'success' : 'error'
         );
       } else {
-        setTestResult({ success: false, message: 'Test request failed.' });
+        const { detail } = await response.json().catch(() => ({}));
+        const reason = typeof detail === 'string' ? ` ${detail}` : '';
+        setTestResult({ success: false, message: `Test request failed.${reason}` });
         pushToast('Deco test request failed.', 'error');
       }
     } catch (err) {
@@ -395,18 +400,19 @@ function SettingsPage({ theme = 'blue-steel', onThemeChange = () => {}, hiboostE
           />
         </div>
 
-        {decoMode === 'local' && (
-          <div className="form-group">
-            <label htmlFor="local-endpoint">Local Endpoint URL</label>
-            <input
-              id="local-endpoint"
-              type="text"
-              value={localEndpoint}
-              onChange={(e) => setLocalEndpoint(e.target.value)}
-              placeholder="http://192.168.0.1:8080"
-            />
-          </div>
-        )}
+        {/* Cloud mode still asks the main Deco itself for nodes and device names. */}
+        <div className="form-group">
+          <label htmlFor="local-endpoint">
+            {decoMode === 'cloud' ? 'Main Deco address (for node details)' : 'Local Endpoint URL'}
+          </label>
+          <input
+            id="local-endpoint"
+            type="text"
+            value={localEndpoint}
+            onChange={(e) => setLocalEndpoint(e.target.value)}
+            placeholder="http://192.168.0.1"
+          />
+        </div>
 
         {testResult && (
           <div className={`test-result ${testResult.success ? 'success' : 'failure'}`}>

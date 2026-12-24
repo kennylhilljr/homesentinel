@@ -289,6 +289,23 @@ def test_deco_endpoint_untouched_when_master_has_not_moved(service):
     service._persist_deco_endpoint.assert_not_called()
 
 
+def test_a_cleared_deco_endpoint_stays_empty(service):
+    deco = SimpleNamespace(
+        local_endpoint="",
+        get_client_list_local=lambda: [],
+        get_topology_local=lambda: {"nodes": [], "node_clients": {}},
+    )
+    service._deco_client = deco
+    service._deco_master_mac = "aa:bb:cc:dd:ee:01"
+    service._persist_deco_endpoint = MagicMock()
+    service.set_network_source(_source([_reachable("aa:bb:cc:dd:ee:01", "192.168.1.226")]))
+
+    service.scan_and_update(SUBNET)
+
+    assert deco.local_endpoint == ""
+    service._persist_deco_endpoint.assert_not_called()
+
+
 def test_scan_pushes_node_endpoints_to_deco_client(service):
     deco = MagicMock()
     deco.local_endpoint = "http://192.168.1.97"

@@ -569,6 +569,9 @@ class NetworkDeviceService:
         """
         if not self._deco_client or not self._deco_master_mac:
             return
+        # No address means the owner wants no local login, so there is none to follow.
+        if not self._deco_client.local_endpoint:
+            return
         current_ips = snapshot.ip_hints()
         current_ips.update({m: n.ip for m, n in snapshot.online_neighbors().items()})
         master_ip = current_ips.get(self._deco_master_mac)

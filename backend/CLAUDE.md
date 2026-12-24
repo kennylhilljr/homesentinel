@@ -24,7 +24,7 @@ To get clients connected to a **specific Deco node**, pass its MAC as `device_ma
 ```python
 result = client._local_encrypted_request(
     "admin/client?form=client_list",
-    json.dumps({"operation": "read", "params": {"device_mac": "8C-90-2D-2D-9A-20"}})
+    json.dumps({"operation": "read", "params": {"device_mac": "00-00-5E-00-53-01"}})
 )
 ```
 
@@ -45,7 +45,7 @@ result = client._local_encrypted_request(
         "params": {
             "device_mac": "default",
             "client_list": [{
-                "mac": "74-EC-B2-12-0C-6D",
+                "mac": "00-00-5E-00-53-02",
                 "name": base64.b64encode("New Name".encode()).decode(),
                 "user_set_name_type": True,
             }]
@@ -59,7 +59,7 @@ HomeSentinel stores custom names locally in SQLite (`friendly_name` column in `n
 
 ## Deco Ports
 
-Scan of Deco master at `192.168.12.188` (2026-03-10):
+Scan of the Deco master (2026-03-10):
 
 | Port | Protocol | Service | Notes |
 |---|---|---|---|
@@ -110,10 +110,10 @@ key exchange hash for `TPS-` banners that hasn't been reverse-engineered.
 ## Node Info (from `admin/device?form=device_list`)
 
 Each node has these key fields:
-- `mac`: Node MAC address (e.g., `8C-90-2D-2D-9A-20`)
+- `mac`: Node MAC address (e.g., `00-00-5E-00-53-01`)
 - `nickname`: Base64-encoded display name
 - `role`: `master` or `slave`
-- `device_id`: Unique node identifier (e.g., `8019B0829D3DD28DFE1A39EDB91113862394E0AB`)
+- `device_id`: Unique node identifier (e.g., `0123456789ABCDEF0123456789ABCDEF01234567`)
 - `device_model`: Model string
 - `connection_type`: How node connects to mesh (e.g., `["band2_4", "band5"]`)
 

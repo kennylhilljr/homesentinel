@@ -187,6 +187,120 @@ def test_reinstall_keeps_the_hiboost_choice(mac):
     assert choice() == "false"
 
 
+# ── Upgrade ──────────────────────────────────────────────────────────────────
+
+
+def _version(mac, name):
+    """Make the clone recognisable as one version of the program."""
+    (mac.clone / "backend" / "main.py").write_text(name)
+
+
+def _calls(mac):
+    return (mac.home / "launchctl.log").read_text()
+
+
+@pytest.mark.parametrize("step", ["ci", "build"])
+def test_failed_build_leaves_the_installed_version_running(mac, step):
+    _version(mac, "old")
+    assert mac.install().returncode == 0
+    calls = _calls(mac)
+    plist = (mac.agents / f"{BACKEND}.plist").read_bytes()
+
+    _version(mac, "new")
+    write_stub(mac.tmp / "stubs" / "node", f'#!/bin/bash\n[ "${{@: -1}}" != {step} ]\n')
+    result = mac.install()
+
+    assert result.returncode != 0
+    assert "The installed version was not changed" in result.stderr
+    assert (mac.app / "main.py").read_text() == "old"
+    assert (mac.agents / f"{BACKEND}.plist").read_bytes() == plist
+    assert mac.loaded() == [BACKEND, WATCHDOG]
+    assert _calls(mac) == calls, "no agent may be stopped before the build is done"
+
+
+def test_rollback_after_an_upgrade_brings_the_old_program_back(mac):
+    _version(mac, "old")
+    assert mac.install().returncode == 0
+    (mac.runtime / "venv" / "marker").write_text("old venv")
+    _database(mac.data / "homesentinel.db", "before").close()
+
+    _version(mac, "new")
+    result = mac.install()
+    assert result.returncode == 0, result.stderr
+    assert (mac.app / "main.py").read_text() == "new"
+    assert not (mac.runtime / "venv" / "marker").exists()
+    backup = Path((mac.runtime / "latest-plist-backup").read_text().strip())
+    assert _marker(backup / "homesentinel.db") == "before"
+    connection = sqlite3.connect(mac.data / "homesentinel.db")
+    connection.execute("UPDATE marker SET value = 'after'")
+    connection.commit()
+    connection.close()
+
+    result = mac.run("scripts/rollback-macos-runtime.sh")
+
+    assert result.returncode == 0, result.stderr
+    assert (mac.app / "main.py").read_text() == "old"
+    assert (mac.runtime / "venv" / "marker").read_text() == "old venv"
+    assert (backup / "app.rolled-back" / "backend" / "main.py").read_text() == "new"
+    assert mac.loaded() == [BACKEND, WATCHDOG]
+    assert _marker(mac.data / "homesentinel.db") == "after", "newer data is kept"
+    assert _marker(backup / "homesentinel.db") == "before"
+
+    # A second rollback has nothing left to swap and does no harm.
+    assert mac.run("scripts/rollback-macos-runtime.sh").returncode == 0
+    assert (mac.app / "main.py").read_text() == "old"
+
+
+def test_upgrade_waits_for_a_slow_stop(mac):
+    _version(mac, "old")
+    assert mac.install().returncode == 0
+    (mac.home / "linger").write_text("5")
+
+    _version(mac, "new")
+    result = mac.install()
+
+    assert result.returncode == 0, result.stderr
+    assert (mac.app / "main.py").read_text() == "new"
+    calls = _calls(mac)
+    after_stop = calls[calls.rindex(f"bootout gui/{os.getuid()}/{BACKEND}") :]
+    before_start = after_stop[: after_stop.index("bootstrap")]
+    assert before_start.count(f"print gui/{os.getuid()}/{BACKEND}") == 6
+
+
+@pytest.mark.parametrize("script", ["install", "rollback"])
+def test_nothing_is_replaced_when_the_running_version_does_not_stop(mac, script):
+    _version(mac, "old")
+    assert mac.install().returncode == 0
+    _version(mac, "new")
+    if script == "rollback":
+        assert mac.install().returncode == 0
+    installed = (mac.app / "main.py").read_text()
+    (mac.home / "linger").write_text("1000")
+
+    result = mac.run(f"scripts/{script}-macos-runtime.sh")
+
+    assert result.returncode != 0
+    assert "Could not stop" in result.stderr
+    assert "homesentinel-ctl.sh start" in result.stderr
+    assert (mac.app / "main.py").read_text() == installed
+
+
+def test_unhealthy_new_version_is_reported_with_the_way_back(mac):
+    _version(mac, "old")
+    assert mac.install().returncode == 0
+
+    _version(mac, "new")
+    write_stub(mac.tmp / "stubs" / "curl", "#!/bin/bash\nexit 7\n")
+    result = mac.install()
+
+    assert result.returncode != 0
+    assert "does not answer" in result.stderr
+    assert "rollback-macos-runtime.sh" in result.stderr
+    assert mac.loaded() == [BACKEND, WATCHDOG]
+    assert mac.run("scripts/rollback-macos-runtime.sh").returncode == 0
+    assert (mac.app / "main.py").read_text() == "old"
+
+
 # ── State survives a reinstall ───────────────────────────────────────────────
 
 

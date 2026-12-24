@@ -28,19 +28,23 @@ def mock_services():
 
 
 @pytest.fixture
-def client(mock_services):
+def client(mock_services, monkeypatch):
     """Create FastAPI test client with mocked services"""
+    monkeypatch.setattr("middleware.auth.HOMESENTINEL_API_KEY", "")
     # Import and patch the main module
-    with patch("routes.deco.deco_service", mock_services["deco_service"]), \
-         patch("routes.deco.correlation_service", mock_services["correlation_service"]):
+    with (
+        patch("routes.deco.deco_service", mock_services["deco_service"]),
+        patch("routes.deco.correlation_service", mock_services["correlation_service"]),
+    ):
         from main import app
-        return TestClient(app)
+
+        yield TestClient(app)
 
 
 class TestMergedClientsEndpoint:
     """Tests for GET /api/deco/clients-merged endpoint"""
 
-    def test_endpoint_returns_200_on_success(self, mock_services):
+    def test_endpoint_returns_200_on_success(self, client, mock_services):
         """Test endpoint returns 200 status code"""
         mock_services["correlation_service"].get_merged_clients.return_value = {
             "merged_devices": [],
@@ -57,65 +61,13 @@ class TestMergedClientsEndpoint:
             },
         }
 
-        with patch("routes.deco.correlation_service", mock_services["correlation_service"]):
-            from main import app
-            client = TestClient(app)
-            response = client.get("/api/deco/clients-merged")
+        response = client.get("/api/deco/clients-merged")
 
-            # Since correlation_service is patched after app creation,
-            # we test the structure instead
-            if response.status_code == 200:
-                data = response.json()
-                assert "merged_devices" in data
-                assert "total_merged" in data
-                assert "timestamp" in data
-
-    def test_merged_clients_response_structure(self):
-        """Test merged clients response has correct structure"""
-        expected_response = {
-            "merged_devices": [
-                {
-                    "device_id": "device1",
-                    "mac_address": "00:11:22:33:44:55",
-                    "current_ip": "192.168.1.50",
-                    "deco_client_name": "iPhone",
-                    "vendor_name": "APPLE",
-                    "friendly_name": "john-iphone",
-                    "status": "online",
-                    "first_seen": "2026-03-01T10:00:00Z",
-                    "last_seen": "2026-03-07T02:23:00Z",
-                }
-            ],
-            "total_merged": 1,
-            "unmatched_deco_clients": [],
-            "unmatched_deco_count": 0,
-            "unmatched_lan_devices": 0,
-            "timestamp": datetime.utcnow().isoformat(),
-            "correlation_stats": {
-                "total_deco_clients": 1,
-                "total_lan_devices": 1,
-                "total_merged": 1,
-                "correlation_percentage": 100.0,
-            },
-        }
-
-        # Verify structure
-        assert "merged_devices" in expected_response
-        assert "total_merged" in expected_response
-        assert "unmatched_deco_clients" in expected_response
-        assert "timestamp" in expected_response
-        assert "correlation_stats" in expected_response
-
-        # Verify merged device structure
-        if expected_response["merged_devices"]:
-            device = expected_response["merged_devices"][0]
-            assert "device_id" in device
-            assert "mac_address" in device
-            assert "current_ip" in device
-            assert "deco_client_name" in device
-            assert "vendor_name" in device
-            assert "friendly_name" in device
-            assert "status" in device
+        assert response.status_code == 200
+        data = response.json()
+        assert data["merged_devices"] == []
+        assert data["total_merged"] == 0
+        assert "timestamp" in data
 
     def test_merged_devices_sorted_by_status(self):
         """Test merged devices are sorted (online first)"""
@@ -138,7 +90,7 @@ class TestMergedClientsEndpoint:
             {
                 "device_id": f"device{i}",
                 "mac_address": f"00:11:22:33:44:{i:02x}",
-                "current_ip": f"192.168.1.{50+i}",
+                "current_ip": f"192.168.1.{50 + i}",
                 "vendor_name": f"VENDOR{i}",
                 "friendly_name": f"device-{i}",
                 "status": "offline" if i % 2 == 0 else "online",
@@ -151,6 +103,7 @@ class TestMergedClientsEndpoint:
         mock_device_repo.list_all.return_value = lan_devices
 
         from services.correlation_service import CorrelationService
+
         service = CorrelationService(mock_deco_service, mock_device_repo)
         result = service.get_merged_clients()
 
@@ -158,7 +111,8 @@ class TestMergedClientsEndpoint:
         merged = result["merged_devices"]
         if len(merged) > 1:
             first_offline_idx = next(
-                (i for i, d in enumerate(merged) if d["status"] == "offline"), len(merged)
+                (i for i, d in enumerate(merged) if d["status"] == "offline"),
+                len(merged),
             )
             # All online should be before first offline
             for i in range(first_offline_idx):
@@ -175,6 +129,7 @@ class TestMergedClientsEndpoint:
         mock_device_repo.list_all.return_value = []
 
         from services.correlation_service import CorrelationService
+
         service = CorrelationService(mock_deco_service, mock_device_repo)
         result = service.get_merged_clients()
 
@@ -204,7 +159,7 @@ class TestMergedClientsEndpoint:
             {
                 "device_id": f"device{i}",
                 "mac_address": f"00:11:22:33:44:{i:02x}",
-                "current_ip": f"192.168.1.{50+i}",
+                "current_ip": f"192.168.1.{50 + i}",
                 "vendor_name": f"VENDOR{i}",
                 "friendly_name": f"device-{i}",
                 "status": "online",
@@ -217,6 +172,7 @@ class TestMergedClientsEndpoint:
         mock_device_repo.list_all.return_value = lan_devices
 
         from services.correlation_service import CorrelationService
+
         service = CorrelationService(mock_deco_service, mock_device_repo)
         result = service.get_merged_clients()
 
@@ -255,6 +211,7 @@ class TestMergedClientsEndpoint:
         mock_device_repo.list_all.return_value = lan_devices
 
         from services.correlation_service import CorrelationService
+
         service = CorrelationService(mock_deco_service, mock_device_repo)
         result = service.get_merged_clients()
 
@@ -292,6 +249,7 @@ class TestMergedClientsEndpoint:
         mock_device_repo.list_all.return_value = lan_devices
 
         from services.correlation_service import CorrelationService
+
         service = CorrelationService(mock_deco_service, mock_device_repo)
         result = service.get_merged_clients()
 
@@ -303,9 +261,7 @@ class TestMergedClientsEndpoint:
         mock_deco_service = Mock()
         mock_deco_client = Mock()
 
-        deco_clients = [
-            {"macAddress": "00:11:22:33:44:55", "clientName": "Device"}
-        ]
+        deco_clients = [{"macAddress": "00:11:22:33:44:55", "clientName": "Device"}]
 
         mock_deco_client.get_client_list.return_value = deco_clients
         mock_deco_service.deco_client = mock_deco_client
@@ -327,6 +283,7 @@ class TestMergedClientsEndpoint:
         mock_device_repo.list_all.return_value = lan_devices
 
         from services.correlation_service import CorrelationService
+
         service = CorrelationService(mock_deco_service, mock_device_repo)
         result = service.get_merged_clients()
 
@@ -347,6 +304,7 @@ class TestEndpointErrorHandling:
         mock_device_repo = Mock()
 
         from services.correlation_service import CorrelationService
+
         service = CorrelationService(mock_deco_service, mock_device_repo)
 
         with pytest.raises(Exception):
@@ -363,6 +321,7 @@ class TestEndpointErrorHandling:
         mock_device_repo.list_all.side_effect = Exception("Database Error")
 
         from services.correlation_service import CorrelationService
+
         service = CorrelationService(mock_deco_service, mock_device_repo)
 
         with pytest.raises(Exception):

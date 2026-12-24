@@ -80,6 +80,7 @@ class BackgroundPoller:
         self.last_scan_time = None
         self.scan_count = 0
         self.last_error = None
+        self.failed_scan_count = 0
         self.task = None
         # 2026-03-12: Home/away state
         self.is_home = False
@@ -144,6 +145,7 @@ class BackgroundPoller:
             except Exception as e:
                 logger.error(f"Error in polling loop: {e}")
                 self.last_error = str(e)
+                self.failed_scan_count += 1
                 # Wait before retrying on error
                 await asyncio.sleep(min(self.polling_interval, 5))
 
@@ -207,6 +209,7 @@ class BackgroundPoller:
         except Exception as e:
             logger.error(f"Error performing scan: {e}")
             self.last_error = str(e)
+            self.failed_scan_count += 1
 
     def get_status(self) -> dict:
         """Get polling status"""
@@ -217,6 +220,7 @@ class BackgroundPoller:
             'last_scan_time': self.last_scan_time.isoformat() if self.last_scan_time else None,
             'scan_count': self.scan_count,
             'last_error': self.last_error,
+            'failed_scan_count': self.failed_scan_count,
             'is_home': self.is_home,
             'home_method': self.home_method,
             'home_detail': self.home_detail,

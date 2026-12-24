@@ -18,7 +18,7 @@ from db import Database, NetworkDeviceRepository
 @pytest.fixture
 def temp_db():
     """Create temporary database for testing"""
-    with tempfile.NamedTemporaryFile(suffix='.db', delete=False) as f:
+    with tempfile.NamedTemporaryFile(suffix=".db", delete=False) as f:
         db_path = f.name
 
     db = Database(db_path)
@@ -30,35 +30,34 @@ def temp_db():
 
 
 @pytest.fixture
-def client(temp_db):
+def client(temp_db, monkeypatch):
     """Create test client"""
-    # Override DB for testing
+    # Override DB for testing. monkeypatch puts the module globals back afterwards.
     import main
-    main.db = temp_db
-    main.search_service = main.DeviceSearchService(temp_db)
+
+    monkeypatch.setattr("middleware.auth.HOMESENTINEL_API_KEY", "")
+    monkeypatch.setattr(main, "db", temp_db)
+    monkeypatch.setattr(main, "search_service", main.DeviceSearchService(temp_db))
 
     # Create test devices
     repo = NetworkDeviceRepository(temp_db)
 
     # Device 1
     dev1 = repo.create_or_update("device-1", "b8:27:eb:aa:bb:cc", "192.168.1.100")
-    repo.update_device_metadata(dev1['device_id'],
-        friendly_name="Raspberry Pi",
-        vendor_name="Raspberry PI"
+    repo.update_device_metadata(
+        dev1["device_id"], friendly_name="Raspberry Pi", vendor_name="Raspberry PI"
     )
 
     # Device 2
     dev2 = repo.create_or_update("device-2", "00:0c:29:aa:bb:dd", "192.168.1.1")
-    repo.update_device_metadata(dev2['device_id'],
-        friendly_name="Network Router",
-        vendor_name="CISCO"
+    repo.update_device_metadata(
+        dev2["device_id"], friendly_name="Network Router", vendor_name="CISCO"
     )
 
     # Device 3
     dev3 = repo.create_or_update("device-3", "aa:bb:cc:dd:ee:ff", "192.168.1.150")
-    repo.update_device_metadata(dev3['device_id'],
-        friendly_name="Mobile Phone",
-        vendor_name="APPLE"
+    repo.update_device_metadata(
+        dev3["device_id"], friendly_name="Mobile Phone", vendor_name="APPLE"
     )
 
     return TestClient(app)
@@ -232,7 +231,8 @@ class TestSearchEndpoint:
         # Should be valid ISO 8601
         try:
             from datetime import datetime
-            datetime.fromisoformat(timestamp.replace('Z', '+00:00'))
+
+            datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
         except ValueError:
             pytest.fail(f"Invalid timestamp format: {timestamp}")
 

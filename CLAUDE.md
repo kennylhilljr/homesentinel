@@ -123,7 +123,7 @@ React Frontend (:2026)
 | Prefix | File | Description |
 |--------|------|-------------|
 | `/api/devices` | `main.py` | Device CRUD, search, scan-now |
-| `/api/events` | `main.py` + `routes/events.py` | Events, alerts, stats |
+| `/api/events` | `routes/events.py` | Events, alerts, stats |
 | `/api/deco` | `routes/deco.py` | Mesh nodes, topology, WiFi, QoS |
 | `/api/chester` | `routes/chester.py` | 5G router status, cellular signal |
 | `/api/hiboost` | `routes/hiboost.py` | Signal booster RF parameters |
@@ -141,7 +141,7 @@ React Frontend (:2026)
 | `BACKEND_PORT` | `8443` | HTTPS port |
 | `HOMESENTINEL_HOST` | `127.0.0.1` | Bind address (non-loopback needs API key + TLS) |
 | `NETWORK_SUBNET` | `192.168.12.0/24` | ARP scan subnet |
-| `POLLING_INTERVAL_SECONDS` | `60` | Device scan interval |
+| `POLLING_INTERVAL_SECONDS` | saved interval, else `60` | Device scan interval; wins over the saved one |
 | `HOMESENTINEL_UI_PORT` | _(empty)_ | Extra plain HTTP port on loopback (macOS install: `2026`) |
 | `HOMESENTINEL_API_KEY` | _(empty)_ | API key (empty = auth disabled) |
 | `HOMESENTINEL_ALLOW_INSECURE_BIND` | _(empty)_ | `1` = allow insecure non-loopback bind |
