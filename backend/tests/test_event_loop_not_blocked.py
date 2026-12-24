@@ -124,19 +124,26 @@ ASYNC_HANDLERS = {
     ("routes.local_services", "list_local_service_traffic"),
     ("routes.local_services", "restart_local_service"),
     ("routes.local_services", "stop_local_service"),
+    ("routes.speedtest", "run_speedtest"),
+    ("routes.speedtest", "generate_insights"),
     ("routes.sse", "sse_events"),
     ("routes.sse", "sse_token"),
 }
 
 
 def test_no_new_async_route_handler_without_review():
-    unreviewed = sorted(
-        f"{route.endpoint.__module__}.{route.endpoint.__name__} ({route.path})"
-        for route in main.app.routes
-        if isinstance(route, APIRoute)
-        and inspect.iscoroutinefunction(route.endpoint)
-        and (route.endpoint.__module__, route.endpoint.__name__) not in ASYNC_HANDLERS
-    )
+    # main.app.routes keeps included routers nested, so read each route module too.
+    routes = list(main.app.routes)
+    for name, module in sys.modules.items():
+        if name.startswith("routes.") and hasattr(module, "router"):
+            routes += module.router.routes
+    found = {
+        (route.endpoint.__module__, route.endpoint.__name__)
+        for route in routes
+        if isinstance(route, APIRoute) and inspect.iscoroutinefunction(route.endpoint)
+    }
+    assert ASYNC_HANDLERS - found == set(), "entries whose handler was not found"
+    unreviewed = sorted(found - ASYNC_HANDLERS)
     assert unreviewed == [], (
         "async handlers run on the event loop; use plain def, or asyncio.to_thread "
         "and add the handler to ASYNC_HANDLERS"

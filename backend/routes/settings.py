@@ -267,7 +267,7 @@ def get_deco_status() -> Dict[str, Any]:
 
     has_credentials = bool(deco_client.username and deco_client.password)
     return {
-        **availability.status(deco_client.active_endpoint),
+        **availability.status(deco_client.active_endpoint, deco_client.local_endpoint),
         "configured": has_credentials,
         "authenticated": deco_client.is_authenticated(),
         "mode": "cloud" if deco_client.use_cloud else "local",

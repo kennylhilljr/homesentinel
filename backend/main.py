@@ -101,11 +101,16 @@ elif (_FRONTEND_BUILD / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=str(_FRONTEND_BUILD / "assets")), name="static")
     logger.info(f"Serving Vite build from {_FRONTEND_BUILD}")
 
-# Which client's address decides whether an API area is reachable.
+def _addresses(client, *attributes):
+    return [url for name in attributes if (url := getattr(client, name, None))]
+
+
+# Which addresses decide whether an API area is reachable. Deco has two: in cloud
+# mode the node, rename and mesh calls still go to the router itself.
 _INTEGRATIONS = (
-    ("/api/deco/", "Deco", lambda: getattr(getattr(deco_routes.deco_service, "deco_client", None), "active_endpoint", None)),
-    ("/api/chester/", "Chester", lambda: getattr(chester_routes.chester_client, "base_url", None)),
-    ("/api/hiboost/", "HiBoost", lambda: getattr(hiboost_routes.hiboost_client, "api_url", None)),
+    ("/api/deco/", "Deco", lambda: _addresses(getattr(deco_routes.deco_service, "deco_client", None), "active_endpoint", "local_endpoint")),
+    ("/api/chester/", "Chester", lambda: _addresses(chester_routes.chester_client, "base_url")),
+    ("/api/hiboost/", "HiBoost", lambda: _addresses(hiboost_routes.hiboost_client, "api_url")),
 )
 
 
@@ -113,9 +118,9 @@ _INTEGRATIONS = (
 async def report_unavailable_integration(request: Request, exc: StarletteHTTPException):
     """Turn a failure from a cooling-down integration into 503 "... is unavailable"."""
     if exc.status_code in (500, 502):
-        for prefix, name, url in _INTEGRATIONS:
-            if request.url.path.startswith(prefix) and (address := url()):
-                state = availability.status(address)
+        for prefix, name, addresses in _INTEGRATIONS:
+            if request.url.path.startswith(prefix) and (urls := addresses()):
+                state = availability.status(*urls)
                 if not state["available"]:
                     exc = StarletteHTTPException(
                         status_code=503,

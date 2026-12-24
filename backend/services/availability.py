@@ -83,9 +83,12 @@ def breaker_for(url: str) -> CircuitBreaker:
         return _breakers.setdefault(host, CircuitBreaker(host))
 
 
-def status(url: str) -> Dict[str, Any]:
-    """Fields an API response uses to say whether an integration is reachable."""
-    seconds = breaker_for(url).retry_after()
+def status(*urls: str) -> Dict[str, Any]:
+    """Fields an API response uses to say whether an integration is reachable.
+
+    An integration that uses several addresses is unavailable while any of them is.
+    """
+    seconds = max(breaker_for(url).retry_after() for url in urls)
     return {"available": seconds == 0, "retry_after_seconds": seconds}
 
 
@@ -109,6 +112,9 @@ class FailFastAdapter(HTTPAdapter):
             kwargs["timeout"] = (connect, timeout)
         try:
             response = super().send(request, **kwargs)
+        except requests.exceptions.ReadTimeout:
+            breaker.record_success()  # slow, but it accepted the connection
+            raise
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
             breaker.record_failure()
             raise

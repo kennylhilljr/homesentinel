@@ -200,7 +200,7 @@ class DecoClient:
         retry_strategy = Retry(
             total=1,
             connect=0,
-            read=0,
+            read=False,  # raise a slow answer as ReadTimeout, not as a failed connection
             status_forcelist=[429, 500, 502, 503, 504],
             allowed_methods=["HEAD", "GET", "POST", "PUT", "DELETE"],
             backoff_factor=0.5,

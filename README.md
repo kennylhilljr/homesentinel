@@ -303,7 +303,7 @@ CI also runs `flake8 . --select=E9,F` and `pip-audit` on the backend, and `npm a
 ## Troubleshooting
 
 - Port in use: find the process with `lsof -i :8443` (backend) or `lsof -i :2026` (dashboard), then stop it.
-- TLS errors: remove `backend/certs/` and run `bash scripts/gen-cert.sh`.
+- TLS errors: remove `backend/certs/` and run `bash scripts/gen-cert.sh`. The macOS service reads its certificates from `~/Library/Application Support/HomeSentinel/data/certs`, so copy the new files there and run `./homesentinel-ctl.sh restart`.
 - Deco login fails: check the credentials in the Tether app, and use `DECO_MODE=cloud` unless you reach the router's local interface.
 - Speed tests do not run: confirm the router has the Ookla CLI (firmware 2.4.0 or newer) and re-run `./scripts/setup-chester-ssh-key.sh`. Some Chester firmware clears `/etc/dropbear/authorized_keys` on reboot. "Chester host key changed" means the pinned key no longer matches. Delete `~/.ssh/homesentinel_known_hosts` only if you reflashed the router. Otherwise find out why first.
 - "Database locked": look for stray `python main.py` processes. The backend serializes writes with a thread lock.
