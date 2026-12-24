@@ -88,8 +88,9 @@ def load_alarm_com_credentials_on_startup():
     if env_user and env_pass:
         alarm_com_client.username = env_user
         alarm_com_client.password = env_pass
-        if env_2fa:
-            alarm_com_client.two_factor_cookie = env_2fa
+        cookie = env_2fa or _stored_two_factor_cookie(env_user)
+        if cookie:
+            alarm_com_client.two_factor_cookie = cookie
         logger.info("Loaded Alarm.com credentials from environment")
         return
 
@@ -180,10 +181,27 @@ async def request_otp(body: OtpRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(e))
 
 
-def _persist_two_factor_cookie(cookie: str) -> None:
+def _stored_two_factor_cookie(username: str) -> str:
+    """The cookie saved for this account when its login comes from the environment."""
+    if db is None:
+        return ""
+    try:
+        with db.get_connection() as conn:
+            saved = load_encrypted_setting(conn, "alarm_com_two_factor") or {}
+    except Exception as e:
+        logger.warning(f"Failed to load the Alarm.com 2FA cookie: {type(e).__name__}")
+        return ""
+    return saved.get("two_factor_cookie", "") if saved.get("username") == username else ""
+
+
+def _persist_two_factor_cookie(username: str, cookie: str) -> None:
+    """Save the cookie for the account it belongs to, whether or not its login is in the database."""
     with db.get_connection() as conn:
+        store_encrypted_setting(
+            conn, "alarm_com_two_factor", {"username": username, "two_factor_cookie": cookie}
+        )
         existing = load_encrypted_setting(conn, "alarm_com_credentials")
-        if existing:
+        if existing and existing.get("username") == username:
             existing["two_factor_cookie"] = cookie
             store_encrypted_setting(conn, "alarm_com_credentials", existing)
 
@@ -199,7 +217,17 @@ async def submit_otp(body: OtpSubmit) -> Dict[str, Any]:
         # 2026-03-12: Use encrypted storage
         cookie = result.pop("two_factor_cookie", None)
         if cookie:
-            await asyncio.to_thread(_persist_two_factor_cookie, cookie)
+            try:
+                await asyncio.to_thread(
+                    _persist_two_factor_cookie, alarm_com_client.username, cookie
+                )
+            except Exception as e:
+                logger.error(f"Could not store the Alarm.com 2FA cookie: {type(e).__name__}")
+                result["cookie_saved"] = False
+                result["message"] = (
+                    "Logged in, but the 2FA cookie could not be stored, "
+                    "so the next restart will ask for a code again"
+                )
         return result
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))

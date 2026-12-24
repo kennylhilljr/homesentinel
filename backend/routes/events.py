@@ -91,51 +91,43 @@ class AlertDismissRequest(BaseModel):
 # Helper function to enrich events with device info
 def _enrich_event(event: dict) -> dict:
     """Add device name and MAC to event response"""
-    if device_repo and event.get("device_id"):
+    if device_repo and event.get('device_id'):
         try:
-            device = device_repo.get_by_id(event["device_id"])
+            device = device_repo.get_by_id(event['device_id'])
             if device:
-                event["device_name"] = (
-                    device.get("friendly_name")
-                    or device.get("mac_address")
-                    or event["device_id"]
-                )
-                event["device_mac"] = device.get("mac_address")
+                event['device_name'] = device.get('friendly_name') or device.get('mac_address') or event['device_id']
+                event['device_mac'] = device.get('mac_address')
             else:
-                event.setdefault("device_name", None)
-                event.setdefault("device_mac", None)
+                event.setdefault('device_name', None)
+                event.setdefault('device_mac', None)
         except Exception as e:
             logger.warning(f"Failed to enrich event with device info: {e}")
-            event.setdefault("device_name", None)
-            event.setdefault("device_mac", None)
+            event.setdefault('device_name', None)
+            event.setdefault('device_mac', None)
     else:
-        event.setdefault("device_name", None)
-        event.setdefault("device_mac", None)
+        event.setdefault('device_name', None)
+        event.setdefault('device_mac', None)
     return event
 
 
 def _enrich_alert(alert: dict) -> dict:
     """Add device name and MAC to alert response"""
-    if device_repo and alert.get("device_id"):
+    if device_repo and alert.get('device_id'):
         try:
-            device = device_repo.get_by_id(alert["device_id"])
+            device = device_repo.get_by_id(alert['device_id'])
             if device:
-                alert["device_name"] = (
-                    device.get("friendly_name")
-                    or device.get("mac_address")
-                    or alert["device_id"]
-                )
-                alert["device_mac"] = device.get("mac_address")
+                alert['device_name'] = device.get('friendly_name') or device.get('mac_address') or alert['device_id']
+                alert['device_mac'] = device.get('mac_address')
             else:
-                alert.setdefault("device_name", None)
-                alert.setdefault("device_mac", None)
+                alert.setdefault('device_name', None)
+                alert.setdefault('device_mac', None)
         except Exception as e:
             logger.warning(f"Failed to enrich alert with device info: {e}")
-            alert.setdefault("device_name", None)
-            alert.setdefault("device_mac", None)
+            alert.setdefault('device_name', None)
+            alert.setdefault('device_mac', None)
     else:
-        alert.setdefault("device_name", None)
-        alert.setdefault("device_mac", None)
+        alert.setdefault('device_name', None)
+        alert.setdefault('device_mac', None)
     return alert
 
 
@@ -147,16 +139,11 @@ def _enrich_alert(alert: dict) -> dict:
 @router.get("", response_model=EventListResponse)
 def get_events(
     device_id: Optional[str] = Query(None, description="Filter by device ID"),
-    event_type: Optional[str] = Query(
-        None,
-        description="Filter by event type (connected, disconnected, online, offline, new_device)",
-    ),
+    event_type: Optional[str] = Query(None, description="Filter by event type (connected, disconnected, online, offline, new_device)"),
     start_date: Optional[str] = Query(None, description="Start date in ISO format"),
     end_date: Optional[str] = Query(None, description="End date in ISO format"),
-    limit: int = Query(
-        100, ge=1, le=1000, description="Maximum number of events to return"
-    ),
-    offset: int = Query(0, ge=0, description="Number of events to skip"),
+    limit: int = Query(100, ge=1, le=1000, description="Maximum number of events to return"),
+    offset: int = Query(0, ge=0, description="Number of events to skip")
 ):
     """
     Retrieve device events with optional filtering.
@@ -184,7 +171,7 @@ def get_events(
             start_date=start_date,
             end_date=end_date,
             limit=limit,
-            offset=offset,
+            offset=offset
         )
 
         # Enrich events with device information
@@ -195,18 +182,19 @@ def get_events(
             device_id=device_id,
             event_type=event_type,
             start_date=start_date,
-            end_date=end_date,
+            end_date=end_date
         )
 
         return EventListResponse(
-            events=enriched_events, total=total, limit=limit, offset=offset
+            events=enriched_events,
+            total=total,
+            limit=limit,
+            offset=offset
         )
 
     except Exception as e:
         logger.error(f"Error retrieving events: {e}")
-        raise HTTPException(
-            status_code=500, detail=f"Failed to retrieve events: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Failed to retrieve events: {str(e)}")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -217,13 +205,10 @@ def get_events(
 @router.get("/alerts", response_model=AlertListResponse)
 def get_alerts(
     device_id: Optional[str] = Query(None, description="Filter by device ID"),
-    alert_type: Optional[str] = Query(
-        None,
-        description="Filter by alert type (new_device, device_reconnected, device_offline)",
-    ),
+    alert_type: Optional[str] = Query(None, description="Filter by alert type (new_device, device_reconnected, device_offline)"),
     dismissed: Optional[bool] = Query(False, description="Filter by dismissed status"),
     limit: int = Query(50, ge=1, le=500),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0)
 ):
     """
     Retrieve device alerts with optional filtering.
@@ -245,12 +230,15 @@ def get_alerts(
     try:
         # Get alerts using event service
         alerts = event_service.get_alerts(
-            dismissed=dismissed, device_id=device_id, limit=limit, offset=offset
+            dismissed=dismissed,
+            device_id=device_id,
+            limit=limit,
+            offset=offset
         )
 
         # Filter by alert_type if specified
         if alert_type:
-            alerts = [a for a in alerts if a.get("alert_type") == alert_type]
+            alerts = [a for a in alerts if a.get('alert_type') == alert_type]
 
         # Enrich alerts with device information
         enriched_alerts = [_enrich_alert(alert) for alert in alerts]
@@ -259,14 +247,15 @@ def get_alerts(
         total = len(enriched_alerts)
 
         return AlertListResponse(
-            alerts=enriched_alerts, total=total, limit=limit, offset=offset
+            alerts=enriched_alerts,
+            total=total,
+            limit=limit,
+            offset=offset
         )
 
     except Exception as e:
         logger.error(f"Error retrieving alerts: {e}")
-        raise HTTPException(
-            status_code=500, detail=f"Failed to retrieve alerts: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Failed to retrieve alerts: {str(e)}")
 
 
 # 2026-03-14: Moved from main.py — must be before /alerts/{device_id} to avoid shadowing
@@ -287,15 +276,13 @@ def get_unseen_alerts():
             )
             alerts = []
             for row in cursor.fetchall():
-                alerts.append(
-                    {
-                        "alert_id": row[0],
-                        "device_id": row[1],
-                        "alert_type": row[2],
-                        "created_at": row[3],
-                        "device_name": row[4] or row[5] or "Unknown",
-                    }
-                )
+                alerts.append({
+                    "alert_id": row[0],
+                    "device_id": row[1],
+                    "alert_type": row[2],
+                    "created_at": row[3],
+                    "device_name": row[4] or row[5] or "Unknown",
+                })
             return alerts
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -314,7 +301,8 @@ def mark_alerts_seen(body: MarkSeenRequest):
         with db.get_connection() as conn:
             for aid in body.alert_ids:
                 conn.execute(
-                    "UPDATE device_alerts SET seen = 1 WHERE alert_id = ?", (aid,)
+                    "UPDATE device_alerts SET seen = 1 WHERE alert_id = ?",
+                    (aid,)
                 )
             conn.commit()
         return {"success": True, "marked": len(body.alert_ids)}
@@ -328,7 +316,7 @@ def get_device_alerts(
     alert_type: Optional[str] = Query(None, description="Filter by alert type"),
     dismissed: Optional[bool] = Query(False),
     limit: int = Query(50, ge=1, le=500),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0)
 ):
     """
     Retrieve alerts for a specific device.
@@ -351,18 +339,19 @@ def get_device_alerts(
         if device_repo:
             device = device_repo.get_by_id(device_id)
             if not device:
-                raise HTTPException(
-                    status_code=404, detail=f"Device {device_id} not found"
-                )
+                raise HTTPException(status_code=404, detail=f"Device {device_id} not found")
 
         # Get alerts
         alerts = event_service.get_alerts(
-            dismissed=dismissed, device_id=device_id, limit=limit, offset=offset
+            dismissed=dismissed,
+            device_id=device_id,
+            limit=limit,
+            offset=offset
         )
 
         # Filter by alert_type if specified
         if alert_type:
-            alerts = [a for a in alerts if a.get("alert_type") == alert_type]
+            alerts = [a for a in alerts if a.get('alert_type') == alert_type]
 
         # Enrich alerts
         enriched_alerts = [_enrich_alert(alert) for alert in alerts]
@@ -371,20 +360,21 @@ def get_device_alerts(
             alerts=enriched_alerts,
             total=len(enriched_alerts),
             limit=limit,
-            offset=offset,
+            offset=offset
         )
 
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error retrieving alerts for device {device_id}: {e}")
-        raise HTTPException(
-            status_code=500, detail=f"Failed to retrieve alerts: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Failed to retrieve alerts: {str(e)}")
 
 
 @router.post("/alerts/{alert_id}/dismiss", response_model=Dict[str, Any])
-def dismiss_alert(alert_id: str, request: AlertDismissRequest = None):
+def dismiss_alert(
+    alert_id: str,
+    request: AlertDismissRequest = None
+):
     """
     Dismiss an alert (mark as dismissed).
 
@@ -407,14 +397,10 @@ def dismiss_alert(alert_id: str, request: AlertDismissRequest = None):
 
         # Return updated alert
         alert = event_service.get_alerts(limit=1, offset=0)
-        alert_found = next((a for a in alert if a.get("alert_id") == alert_id), None)
+        alert_found = next((a for a in alert if a.get('alert_id') == alert_id), None)
 
         if not alert_found:
-            return {
-                "alert_id": alert_id,
-                "dismissed": True,
-                "dismissed_at": datetime.now(timezone.utc).isoformat(),
-            }
+            return {"alert_id": alert_id, "dismissed": True, "dismissed_at": datetime.now(timezone.utc).isoformat()}
 
         return _enrich_alert(alert_found)
 
@@ -422,9 +408,7 @@ def dismiss_alert(alert_id: str, request: AlertDismissRequest = None):
         raise
     except Exception as e:
         logger.error(f"Error dismissing alert {alert_id}: {e}")
-        raise HTTPException(
-            status_code=500, detail=f"Failed to dismiss alert: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Failed to dismiss alert: {str(e)}")
 
 
 @router.get("/stats", response_model=Dict[str, Any])
@@ -447,9 +431,7 @@ def get_event_stats():
 
     except Exception as e:
         logger.error(f"Error retrieving event stats: {e}")
-        raise HTTPException(
-            status_code=500, detail=f"Failed to retrieve stats: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Failed to retrieve stats: {str(e)}")
 
 
 # Keep this route last. Routes match in order, so any fixed path below it, such as

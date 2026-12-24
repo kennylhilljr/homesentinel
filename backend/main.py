@@ -37,20 +37,8 @@ logger = logging.getLogger(__name__)
 # Import database and services
 from paths import state_path
 from ui_port import serve_with_ui_port
-from db import (
-    Database,
-    NetworkDeviceRepository,
-    DeviceGroupRepository,
-    DeviceGroupMemberRepository,
-    DeviceEventRepository,
-    DeviceAlertRepository,
-)
-from services import (
-    NetworkDeviceService,
-    DeviceSearchService,
-    EventService,
-    availability,
-)
+from db import Database, NetworkDeviceRepository, DeviceGroupRepository, DeviceGroupMemberRepository, DeviceEventRepository, DeviceAlertRepository
+from services import NetworkDeviceService, DeviceSearchService, EventService, availability
 from services.polling_service import PollingServiceManager
 from services.oui_service import OUIService
 from services.deco_service import DecoService
@@ -83,7 +71,7 @@ from pydantic import BaseModel
 app = FastAPI(
     title="HomeSentinel API",
     description="Home Network Monitor & Device Management Platform",
-    version="1.0.0",
+    version="1.0.0"
 )
 
 # 2026-03-12: API key auth middleware — checks X-API-Key header on /api/* if configured.
@@ -98,9 +86,7 @@ app.add_middleware(APIKeyAuthMiddleware)
 # 2026-03-12: CORS — default to localhost only. Wildcard "*" is dangerous because it allows
 # any website to make authenticated cross-origin requests to this API, potentially leaking
 # device data or triggering actions. Override via CORS_ORIGINS env var if needed.
-ALLOWED_ORIGINS = os.getenv(
-    "CORS_ORIGINS", "http://localhost:2026,https://localhost:8443"
-).split(",")
+ALLOWED_ORIGINS = os.getenv("CORS_ORIGINS", "http://localhost:2026,https://localhost:8443").split(",")
 app.add_middleware(LocalRequestMiddleware, allowed_origins=ALLOWED_ORIGINS)
 app.add_middleware(
     CORSMiddleware,
@@ -121,15 +107,11 @@ _FRONTEND_BUILD = _BACKEND_DIR.parent / "frontend" / "build"
 
 if (_FRONTEND_BUILD / "static").is_dir():
     # CRA build layout: build/static/
-    app.mount(
-        "/static", StaticFiles(directory=str(_FRONTEND_BUILD / "static")), name="static"
-    )
+    app.mount("/static", StaticFiles(directory=str(_FRONTEND_BUILD / "static")), name="static")
     logger.info(f"Serving CRA build from {_FRONTEND_BUILD}")
 elif (_FRONTEND_BUILD / "assets").is_dir():
     # Vite build layout: build/assets/
-    app.mount(
-        "/assets", StaticFiles(directory=str(_FRONTEND_BUILD / "assets")), name="static"
-    )
+    app.mount("/assets", StaticFiles(directory=str(_FRONTEND_BUILD / "assets")), name="static")
     logger.info(f"Serving Vite build from {_FRONTEND_BUILD}")
 
 
@@ -140,25 +122,9 @@ def _addresses(client, *attributes):
 # Which addresses decide whether an API area is reachable. Deco has two: in cloud
 # mode the node, rename and mesh calls still go to the router itself.
 _INTEGRATIONS = (
-    (
-        "/api/deco/",
-        "Deco",
-        lambda: _addresses(
-            getattr(deco_routes.deco_service, "deco_client", None),
-            "active_endpoint",
-            "local_endpoint",
-        ),
-    ),
-    (
-        "/api/chester/",
-        "Chester",
-        lambda: _addresses(chester_routes.chester_client, "base_url"),
-    ),
-    (
-        "/api/hiboost/",
-        "HiBoost",
-        lambda: _addresses(hiboost_routes.hiboost_client, "api_url"),
-    ),
+    ("/api/deco/", "Deco", lambda: _addresses(getattr(deco_routes.deco_service, "deco_client", None), "active_endpoint", "local_endpoint")),
+    ("/api/chester/", "Chester", lambda: _addresses(chester_routes.chester_client, "base_url")),
+    ("/api/hiboost/", "HiBoost", lambda: _addresses(hiboost_routes.hiboost_client, "api_url")),
 )
 
 
@@ -189,8 +155,7 @@ app.include_router(health_routes.router)
 app.include_router(sse_routes.router)  # 2026-03-12: SSE push-based device updates
 app.include_router(events_routes.router)  # Event and alert API endpoints
 app.include_router(
-    hiboost_routes.router,
-    dependencies=[Depends(hiboost_routes.require_hiboost_enabled)],
+    hiboost_routes.router, dependencies=[Depends(hiboost_routes.require_hiboost_enabled)]
 )
 app.include_router(local_services_routes.router)
 
@@ -200,14 +165,12 @@ class DeviceUpdate(BaseModel):
     friendly_name: str = None
     device_type: str = None
     notes: str = None
-    preferred_deco_node: Optional[str] = (
-        "UNSET"  # 2026-03-11: None=auto, MAC=pinned, "UNSET"=not provided
-    )
+    preferred_deco_node: Optional[str] = "UNSET"  # 2026-03-11: None=auto, MAC=pinned, "UNSET"=not provided
 
 
 class DeviceGroupCreate(BaseModel):
     name: str
-    color: str = "#3498db"
+    color: str = '#3498db'
 
 
 class DeviceGroupUpdate(BaseModel):
@@ -263,32 +226,7 @@ async def _sample_local_services():
 @app.on_event("startup")
 async def startup_event():
     """Initialize database and services on startup"""
-    global \
-        db, \
-        device_service, \
-        search_service, \
-        event_service, \
-        polling_manager, \
-        group_repo, \
-        member_repo, \
-        event_repo, \
-        alert_repo, \
-        oui_service, \
-        deco_service, \
-        deco_client, \
-        correlation_service, \
-        device_repo, \
-        chester_client, \
-        chester_service, \
-        alarm_com_client_instance, \
-        hiboost_client_instance, \
-        hiboost_service_instance, \
-        hiboost_scheduler, \
-        speedtest_service, \
-        speedtest_scheduler, \
-        retention_scheduler, \
-        local_service_monitor, \
-        local_service_monitor_task
+    global db, device_service, search_service, event_service, polling_manager, group_repo, member_repo, event_repo, alert_repo, oui_service, deco_service, deco_client, correlation_service, device_repo, chester_client, chester_service, alarm_com_client_instance, hiboost_client_instance, hiboost_service_instance, hiboost_scheduler, speedtest_service, speedtest_scheduler, retention_scheduler, local_service_monitor, local_service_monitor_task
 
     logger.info("Starting HomeSentinel Backend...")
 
@@ -312,9 +250,7 @@ async def startup_event():
 
     # Initialize OUI service
     oui_service = OUIService()
-    logger.info(
-        f"OUI service initialized with {oui_service.get_database_size()} entries"
-    )
+    logger.info(f"OUI service initialized with {oui_service.get_database_size()} entries")
 
     # Initialize device service
     device_service = NetworkDeviceService(db)
@@ -361,9 +297,7 @@ async def startup_event():
         # If either ARP scan or Deco client list says a device is on, it shows as online.
         if device_service:
             device_service.set_deco_client(deco_client)
-            logger.info(
-                "Deco client linked to device scanner for online status merging"
-            )
+            logger.info("Deco client linked to device scanner for online status merging")
     except Exception as e:
         logger.warning(f"Failed to initialize Deco service: {e}")
 
@@ -379,9 +313,7 @@ async def startup_event():
         # 2026-10-13: The router's neighbor table and reservations are the source of
         # truth for device IPs and presence; each scan reads them over SSH.
         if device_service:
-            device_service.set_network_source(
-                ChesterNetworkSource(runner=chester_client.ssh_exec)
-            )
+            device_service.set_network_source(ChesterNetworkSource(runner=chester_client.ssh_exec))
             logger.info("Chester network source linked to device scanner")
     except Exception as e:
         logger.warning(f"Failed to initialize Chester service: {e}")
@@ -418,7 +350,6 @@ async def startup_event():
             from services.hiboost_client import HiBoostClient
             from services.hiboost_service import HiBoostService
             from services.hiboost_scheduler import HiBoostScheduler
-
             hiboost_client_instance = HiBoostClient()
             hiboost_service_instance = HiBoostService(hiboost_client_instance)
             hiboost_routes.set_hiboost_client(hiboost_client_instance)
@@ -427,12 +358,8 @@ async def startup_event():
             settings_routes.set_hiboost_client(hiboost_client_instance)
             settings_routes.load_hiboost_credentials_on_startup()
             hiboost_interval = int(os.getenv("HIBOOST_POLL_INTERVAL", "300"))
-            hiboost_scheduler = HiBoostScheduler(
-                hiboost_service_instance, db, hiboost_interval
-            )
-            logger.info(
-                f"HiBoost service initialized (poll interval: {hiboost_interval}s)"
-            )
+            hiboost_scheduler = HiBoostScheduler(hiboost_service_instance, db, hiboost_interval)
+            logger.info(f"HiBoost service initialized (poll interval: {hiboost_interval}s)")
         except Exception as e:
             logger.warning(f"Failed to initialize HiBoost service: {e}")
 
@@ -476,9 +403,7 @@ async def startup_event():
     )
     subnet = os.getenv("NETWORK_SUBNET", "192.168.12.0/24")
     polling_manager.initialize(device_service, polling_interval, subnet)
-    logger.info(
-        f"Polling service initialized (interval: {polling_interval}s, subnet: {subnet})"
-    )
+    logger.info(f"Polling service initialized (interval: {polling_interval}s, subnet: {subnet})")
 
     # Start background polling
     try:
@@ -506,14 +431,10 @@ async def startup_event():
     # 2026-03-14: Start retention cleanup scheduler (daily at 2 AM)
     retention_days = int(os.getenv("RETENTION_DAYS", "90"))
     retention_cleanup_hour = int(os.getenv("RETENTION_CLEANUP_HOUR", "2"))
-    retention_scheduler = RetentionScheduler(
-        db, retention_days=retention_days, cleanup_hour=retention_cleanup_hour
-    )
+    retention_scheduler = RetentionScheduler(db, retention_days=retention_days, cleanup_hour=retention_cleanup_hour)
     try:
         await retention_scheduler.start()
-        logger.info(
-            f"Retention scheduler started (daily cleanup at {retention_cleanup_hour:02d}:00, retention: {retention_days} days)"
-        )
+        logger.info(f"Retention scheduler started (daily cleanup at {retention_cleanup_hour:02d}:00, retention: {retention_days} days)")
     except Exception as e:
         logger.error(f"Failed to start retention scheduler: {e}")
 
@@ -585,7 +506,7 @@ async def root():
     return {
         "status": "ok",
         "message": "HomeSentinel API is running",
-        "version": "1.0.0",
+        "version": "1.0.0"
     }
 
 
@@ -671,7 +592,7 @@ def get_devices():
     return {
         "devices": devices,
         "total": len(devices),
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(timezone.utc).isoformat()
     }
 
 
@@ -682,7 +603,11 @@ def get_online_devices():
         raise HTTPException(status_code=500, detail="Device service not initialized")
 
     devices = device_service.list_online_devices()
-    return {"devices": devices, "total": len(devices), "status_filter": "online"}
+    return {
+        "devices": devices,
+        "total": len(devices),
+        "status_filter": "online"
+    }
 
 
 @app.get("/api/devices/offline")
@@ -692,7 +617,11 @@ def get_offline_devices():
         raise HTTPException(status_code=500, detail="Device service not initialized")
 
     devices = device_service.list_offline_devices()
-    return {"devices": devices, "total": len(devices), "status_filter": "offline"}
+    return {
+        "devices": devices,
+        "total": len(devices),
+        "status_filter": "offline"
+    }
 
 
 @app.get("/api/devices/search")
@@ -715,10 +644,7 @@ def search_devices(q: str = "", status: Optional[str] = None):
         raise HTTPException(status_code=500, detail="Search service not initialized")
 
     if not q or not q.strip():
-        raise HTTPException(
-            status_code=400,
-            detail="Query parameter 'q' is required and cannot be empty",
-        )
+        raise HTTPException(status_code=400, detail="Query parameter 'q' is required and cannot be empty")
 
     try:
         devices = search_service.search(q, status)
@@ -727,7 +653,7 @@ def search_devices(q: str = "", status: Optional[str] = None):
             "status_filter": status,
             "devices": devices,
             "total": len(devices),
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(timezone.utc).isoformat()
         }
     except Exception as e:
         logger.error(f"Search failed: {e}")
@@ -739,14 +665,12 @@ def search_devices(q: str = "", status: Optional[str] = None):
 def get_home_status():
     """Check if server is on the home network and return auto-scan state."""
     from services.polling_service import check_home_network
-
     status = check_home_network()
     poller_status = polling_manager.get_status()
     return {
         **status,
         "auto_scan_paused": poller_status.get("auto_scan_paused", False),
-        "auto_scan_active": status["is_home"]
-        and not poller_status.get("auto_scan_paused", False),
+        "auto_scan_active": status["is_home"] and not poller_status.get("auto_scan_paused", False),
     }
 
 
@@ -791,8 +715,8 @@ def update_polling_config(interval: int):
         polling_manager.set_interval(interval)
         return {
             "success": True,
-            "interval": config.get("polling_interval_seconds"),
-            "message": f"Polling interval updated to {interval} seconds",
+            "interval": config.get('polling_interval_seconds'),
+            "message": f"Polling interval updated to {interval} seconds"
         }
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -813,12 +737,12 @@ def trigger_manual_scan():
             raise RuntimeError(result["error"])
         return {
             "success": True,
-            "devices_found": result.get("devices_found", 0),
-            "devices_added": result.get("devices_added", 0),
-            "devices_updated": result.get("devices_updated", 0),
-            "devices_offline": result.get("devices_offline", 0),
-            "timestamp": result.get("timestamp"),
-            "scan_time_seconds": result.get("scan_time_seconds", 0),
+            "devices_found": result.get('devices_found', 0),
+            "devices_added": result.get('devices_added', 0),
+            "devices_updated": result.get('devices_updated', 0),
+            "devices_offline": result.get('devices_offline', 0),
+            "timestamp": result.get('timestamp'),
+            "scan_time_seconds": result.get('scan_time_seconds', 0)
         }
     except Exception as e:
         logger.error(f"Manual scan failed: {e}")
@@ -873,7 +797,8 @@ def update_device(device_id: str, updates: DeviceUpdate):
         # 2026-03-11: Handle preferred_deco_node — "UNSET" means not provided
         if updates.preferred_deco_node != "UNSET":
             device_service.device_repo.update_device_metadata(
-                device_id, preferred_deco_node=updates.preferred_deco_node
+                device_id,
+                preferred_deco_node=updates.preferred_deco_node
             )
 
         updated_device = device_service.get_device(device_id)
@@ -928,7 +853,10 @@ def list_device_groups():
 
     try:
         groups = group_repo.list_all()
-        return {"groups": groups, "total": len(groups)}
+        return {
+            "groups": groups,
+            "total": len(groups)
+        }
     except Exception as e:
         logger.error(f"Failed to list groups: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -946,7 +874,11 @@ def get_device_group(group_id: str):
             raise HTTPException(status_code=404, detail="Group not found")
 
         members = member_repo.get_group_members(group_id)
-        return {**group, "members": members, "member_count": len(members)}
+        return {
+            **group,
+            "members": members,
+            "member_count": len(members)
+        }
     except HTTPException:
         raise
     except Exception as e:
@@ -1063,21 +995,14 @@ async def spa_catch_all(request: Request, path: str):
 def run_server(cert_dir=None):
     """Resolve bind/TLS/auth policy and start uvicorn, or exit if the policy refuses."""
     from middleware import auth as auth_middleware
-    from startup_policy import (
-        StartupPolicyError,
-        describe_startup_config,
-        resolve_startup_config,
-    )
+    from startup_policy import StartupPolicyError, describe_startup_config, resolve_startup_config
 
     # Judge auth by the key the middleware actually enforces, not a fresh env read,
     # so the policy can never report auth=on for an app that runs without it.
     env = dict(os.environ)
     env["HOMESENTINEL_API_KEY"] = auth_middleware.HOMESENTINEL_API_KEY
     if cert_dir:
-        cert_file, key_file = (
-            os.path.join(cert_dir, "cert.pem"),
-            os.path.join(cert_dir, "key.pem"),
-        )
+        cert_file, key_file = os.path.join(cert_dir, "cert.pem"), os.path.join(cert_dir, "key.pem")
     else:
         cert_file, key_file = state_path("certs/cert.pem"), state_path("certs/key.pem")
     try:
@@ -1088,9 +1013,7 @@ def run_server(cert_dir=None):
 
     logger.info(describe_startup_config(config))
     if not config.tls_enabled:
-        logger.warning(
-            "SSL certificates not found, serving plain HTTP on %s", config.host
-        )
+        logger.warning("SSL certificates not found, serving plain HTTP on %s", config.host)
     if config.insecure_override and not config.loopback:
         logger.warning(
             "HOMESENTINEL_ALLOW_INSECURE_BIND is set: non-loopback bind may lack API key auth or TLS"

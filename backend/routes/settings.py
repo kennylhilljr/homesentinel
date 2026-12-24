@@ -461,9 +461,7 @@ def get_chester_status() -> Dict[str, Any]:
     return {
         **availability.status(chester_client.base_url),
         "configured": has_credentials,
-        "authenticated": not chester_client._needs_login()
-        if has_credentials
-        else False,
+        "authenticated": not chester_client._needs_login() if has_credentials else False,
         "host": chester_client.host,
         "endpoint": chester_client.base_url,
         "username": chester_client.username if has_credentials else None,
@@ -568,9 +566,7 @@ def get_hiboost_settings_status() -> Dict[str, Any]:
     return {
         **availability.status(hiboost_client.api_url),
         "configured": has_credentials,
-        "authenticated": not hiboost_client._needs_login()
-        if has_credentials
-        else False,
+        "authenticated": not hiboost_client._needs_login() if has_credentials else False,
         "account": hiboost_client.account if has_credentials else None,
     }
 

@@ -11,6 +11,7 @@ import main
 from db import Database
 from routes import alarm_com as alarm_routes
 from routes import settings as settings_routes
+from services.alarm_com_client import AlarmComClient
 from services.deco_client import (
     APIConnectionError,
     DecoClient,
@@ -225,7 +226,7 @@ def test_a_failed_local_test_names_a_missing_package(client, monkeypatch):
 def test_two_factor_cookie_is_stored_and_not_returned(client, db, monkeypatch):
     with db.get_connection() as conn:
         store_encrypted_setting(conn, "alarm_com_credentials", {"username": "owner"})
-    alarm = MagicMock()
+    alarm = MagicMock(username="owner")
     alarm.submit_otp = AsyncMock(
         return_value={"success": True, "two_factor_cookie": "cookie-value"}
     )
@@ -238,6 +239,51 @@ def test_two_factor_cookie_is_stored_and_not_returned(client, db, monkeypatch):
     with db.get_connection() as conn:
         saved = load_encrypted_setting(conn, "alarm_com_credentials")
     assert saved["two_factor_cookie"] == "cookie-value"
+
+
+@pytest.fixture
+def env_alarm(db, monkeypatch):
+    """An Alarm.com login that comes only from the environment, with an empty database."""
+    monkeypatch.setenv("ALARM_COM_USERNAME", "owner")
+    monkeypatch.setenv("ALARM_COM_PASSWORD", "not-a-real-password")
+    monkeypatch.delenv("ALARM_COM_2FA_COOKIE", raising=False)
+    monkeypatch.setattr(alarm_routes, "db", db)
+    alarm = AlarmComClient()
+    alarm.submit_otp = AsyncMock(
+        return_value={"success": True, "two_factor_cookie": "cookie-value"}
+    )
+    monkeypatch.setattr(alarm_routes, "alarm_com_client", alarm)
+
+    def restart():
+        fresh = AlarmComClient()
+        monkeypatch.setattr(alarm_routes, "alarm_com_client", fresh)
+        alarm_routes.load_alarm_com_credentials_on_startup()
+        return fresh.two_factor_cookie
+
+    return restart
+
+
+def test_two_factor_cookie_survives_a_restart_with_an_environment_login(
+    client, env_alarm, monkeypatch
+):
+    reply = client.post("/api/alarm-com/otp/submit", json={"code": "000000"})
+    assert reply.status_code == 200
+    assert "cookie-value" not in reply.text
+    assert env_alarm() == "cookie-value"
+    monkeypatch.setenv("ALARM_COM_USERNAME", "someone-else")
+    assert env_alarm() == ""
+
+
+def test_a_login_says_when_its_cookie_could_not_be_stored(client, env_alarm, monkeypatch):
+    monkeypatch.setattr(
+        alarm_routes, "store_encrypted_setting", MagicMock(side_effect=OSError("disk"))
+    )
+    reply = client.post("/api/alarm-com/otp/submit", json={"code": "000000"})
+    assert reply.status_code == 200
+    assert reply.json()["success"]
+    assert reply.json()["cookie_saved"] is False
+    assert "could not be stored" in reply.json()["message"]
+    assert "cookie-value" not in reply.text
 
 
 def test_alarm_library_is_installed():
