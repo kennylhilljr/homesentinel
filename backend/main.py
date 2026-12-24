@@ -591,29 +591,26 @@ async def root():
 
 # A scan may take this much longer than the polling interval before it counts as stuck.
 SCAN_STALL_GRACE_SECONDS = 600
-# Scan count last seen, when it last changed, and the longest interval used since then.
+# Scans finished when last seen, when it last changed, and the longest interval used since then.
 _scan_progress = (None, 0.0, 0)
 
 
 def _polling_stalled() -> bool:
     """True when scans should be running but none has finished for too long.
 
-    A scan that fails is not a stall: the poller is alive, and a restart by the
-    watchdog would not help.
+    A failed scan counts as finished: the poller is alive, and a restart by the
+    watchdog would not help. A scan that hangs is stuck, also right after a failed one.
     """
     global _scan_progress
     status = polling_manager.get_status() if polling_manager else {}
-    if (
-        not status.get("is_home")
-        or status.get("auto_scan_paused")
-        or status.get("last_error")
-    ):
+    if not status.get("is_home") or status.get("auto_scan_paused"):
         _scan_progress = (None, 0.0, 0)
         return False
     count, since, longest = _scan_progress
     now = time.monotonic()  # stands still while the Mac sleeps
-    if status["scan_count"] != count:
-        count, since, longest = status["scan_count"], now, 0
+    finished = status["scan_count"] + status.get("failed_scan_count", 0)
+    if finished != count:
+        count, since, longest = finished, now, 0
     longest = max(longest, status["polling_interval"])
     _scan_progress = (count, since, longest)
     return now - since > longest + SCAN_STALL_GRACE_SECONDS

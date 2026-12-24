@@ -11,6 +11,8 @@ import logging
 import os
 import socket
 from urllib.parse import urlsplit
+
+import requests
 from routes.hiboost import require_hiboost_enabled
 
 logger = logging.getLogger(__name__)
@@ -98,14 +100,11 @@ def _set_setting(key: str, value: str):
 
 
 def _local_address(endpoint: Optional[str]) -> str:
-    """The saved address of the main Deco, else DECO_LOCAL_ENDPOINT, else the client's own."""
-    from services.deco_client import DecoClient
+    """The saved address of the main Deco, else DECO_LOCAL_ENDPOINT, else none.
 
-    return (
-        endpoint
-        or os.getenv("DECO_LOCAL_ENDPOINT", "")
-        or DecoClient.DEFAULT_LOCAL_ENDPOINT
-    )
+    Never a guess: a local login sends the password to whatever answers there.
+    """
+    return endpoint or os.getenv("DECO_LOCAL_ENDPOINT", "")
 
 
 def _use_cloud(local_endpoint: Optional[str]) -> None:
@@ -138,6 +137,8 @@ def _check_local_endpoint(endpoint: Optional[str]) -> None:
     except (OSError, ValueError):
         raise problem from None
     for address in addresses:
+        # Not every Python version sees ::ffff:127.0.0.1 as loopback.
+        address = getattr(address, "ipv4_mapped", None) or address
         if (
             not address.is_private
             or address.is_loopback
@@ -146,6 +147,17 @@ def _check_local_endpoint(endpoint: Optional[str]) -> None:
             or address.is_multicast
         ):
             raise problem
+
+
+def _saved_deco_credentials() -> Dict[str, Any]:
+    if db is None:
+        return {}
+    try:
+        with db.get_connection() as conn:
+            return load_encrypted_setting(conn, "deco_credentials") or {}
+    except Exception as e:
+        logger.warning(f"Failed to load Deco credentials: {e}")
+        return {}
 
 
 def load_deco_credentials_on_startup():
@@ -162,11 +174,14 @@ def load_deco_credentials_on_startup():
     env_pass = os.getenv("DECO_PASSWORD", "")
     env_mode = os.getenv("DECO_MODE", "")
     env_endpoint = os.getenv("DECO_LOCAL_ENDPOINT", "")
+    creds = _saved_deco_credentials()
 
     if env_user and env_pass:
         deco_client.username = env_user
         deco_client.password = env_pass
         mode = env_mode or "cloud"
+        # The address can be saved in Settings while the login is in the environment.
+        env_endpoint = env_endpoint or creds.get("local_endpoint")
         if mode == "local":
             local_ep = _local_address(env_endpoint)
             deco_client.use_cloud = False
@@ -180,14 +195,6 @@ def load_deco_credentials_on_startup():
         return
 
     # Fall back to DB (2026-03-12: now using encrypted storage with plaintext fallback)
-    if db is None:
-        return
-    try:
-        with db.get_connection() as conn:
-            creds = load_encrypted_setting(conn, "deco_credentials")
-    except Exception as e:
-        logger.warning(f"Failed to load Deco credentials: {e}")
-        return
     if not creds:
         return
 
@@ -335,6 +342,29 @@ def get_deco_status() -> Dict[str, Any]:
     }
 
 
+def _local_failure_reason(error: Optional[BaseException]) -> str:
+    """A fixed hint for a failed local login.
+
+    The error itself can quote what the address answered, and the caller chose the
+    address, so it is not returned. That way this cannot be used to read other services.
+    """
+    from services.deco_client import HAS_CRYPTO, InvalidCredentialsError
+
+    if not HAS_CRYPTO:
+        return "the server lacks the pycryptodome package"
+    while error is not None:
+        if isinstance(error, InvalidCredentialsError):
+            return "the Deco refused the login"
+        if isinstance(error, requests.exceptions.TooManyRedirects):
+            return "the address redirects to another one"
+        if isinstance(error, requests.exceptions.Timeout):
+            return "the address did not answer in time"
+        if isinstance(error, requests.exceptions.ConnectionError):
+            return "the address could not be reached"
+        error = error.__cause__ or error.__context__
+    return "the address did not answer like a Deco"
+
+
 @router.post("/deco/test")
 def test_deco_connection(creds: DecoCredentials) -> Dict[str, Any]:
     """Test Deco connection with provided credentials"""
@@ -346,9 +376,12 @@ def test_deco_connection(creds: DecoCredentials) -> Dict[str, Any]:
     )
 
     def failure(kind: str, error: Exception) -> Dict[str, Any]:
-        # A local error can quote what the address answered, and the caller chose the
-        # address. Leave it out, so this cannot be used to read other services.
-        message = f"{kind}: {error}" if creds.mode == "cloud" else f"{kind}."
+        if creds.mode == "cloud":
+            message = f"{kind}: {error}"
+        else:
+            reason = _local_failure_reason(error)
+            logger.warning(f"Local Deco test failed: {reason} ({type(error).__name__})")
+            message = f"{kind}: {reason}."
         return {"success": False, "message": message, "mode": creds.mode}
 
     _check_local_endpoint(creds.local_endpoint)

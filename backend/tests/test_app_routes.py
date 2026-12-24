@@ -1,5 +1,6 @@
 """The device, group, event and health routes over HTTP, on a temporary database."""
 
+import asyncio
 import logging
 import os
 import sqlite3
@@ -21,6 +22,7 @@ from db import (  # noqa: E402
 )
 from routes import events as events_routes  # noqa: E402
 from services import EventService, NetworkDeviceService  # noqa: E402
+from services.polling_service import BackgroundPoller  # noqa: E402
 from startup_harness import started_app  # noqa: E402
 
 
@@ -161,7 +163,7 @@ def test_health_fails_when_scans_stop(client, poller):
 
 @pytest.mark.parametrize(
     "state",
-    [{"is_home": False}, {"auto_scan_paused": True}, {"last_error": "scan failed"}],
+    [{"is_home": False}, {"auto_scan_paused": True}],
 )
 def test_health_ignores_scans_that_are_not_due(client, poller, state):
     poller(0)
@@ -180,6 +182,28 @@ def test_health_shows_failing_scans_without_the_reason(client, poller):
     assert reply.status_code == 200
     assert reply.json()["status"] == "degraded"
     assert "192.0.2.1" not in reply.text
+
+
+def test_health_with_a_poller_whose_scans_fail(client, poller, monkeypatch):
+    service = MagicMock()
+    service.scan_and_update.return_value = {"devices_found": 0, "error": "scan broke"}
+    real = BackgroundPoller(service)
+    real.is_home = True
+    poller(0)
+    monkeypatch.setattr(main.polling_manager, "get_status", real.get_status)
+
+    for _ in range(3):  # failing is not hanging, so no restart
+        main.time.monotonic.return_value += 500
+        asyncio.run(real._perform_scan())
+        reply = client.get("/api/health")
+        assert reply.status_code == 200
+        assert reply.json()["status"] == "degraded"
+    assert real.last_error == "scan broke"
+    assert real.scan_count == 0
+    assert real.last_scan_time is None
+
+    main.time.monotonic.return_value += 661  # the next scan hangs
+    assert client.get("/api/health").status_code == 503
 
 
 def test_scan_now_reports_a_failed_scan(client, monkeypatch):

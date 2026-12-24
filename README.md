@@ -214,7 +214,7 @@ The backend reads settings from its process environment. Nothing loads `.env` fo
 
 Integration variables (names only):
 
-- Deco: `DECO_USERNAME`, `DECO_PASSWORD`, `DECO_MODE` (`cloud` or `local`), `DECO_LOCAL_ENDPOINT` (address of the main Deco on your network, such as `http://192.168.1.1`). Cloud mode needs that address too, for node details and device names. You can save it in the Settings page instead; without either, no local Deco login is made
+- Deco: `DECO_USERNAME`, `DECO_PASSWORD`, `DECO_MODE` (`cloud` or `local`), `DECO_LOCAL_ENDPOINT` (address of the main Deco on your network, such as `http://192.168.1.1`). Cloud mode needs that address too, for node details and device names. You can save it in the Settings page instead. If both are set, the variable wins when `DECO_USERNAME` and `DECO_PASSWORD` are set too, else the saved address. Without either, no local Deco login is made
 - Chester HTTP API: `CHESTER_HOST`, `CHESTER_PORT`, `CHESTER_USERNAME`, `CHESTER_PASSWORD`, `CHESTER_USE_HTTPS`, `CHESTER_VERIFY_SSL`
 - Alarm.com: `ALARM_COM_USERNAME`, `ALARM_COM_PASSWORD`
 - HiBoost: set credentials in the Settings page; `HIBOOST_ACCOUNT`, `HIBOOST_PASSWORD` and `HIBOOST_API_URL` also exist
