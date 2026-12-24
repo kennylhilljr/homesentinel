@@ -1000,8 +1000,14 @@ async def spa_catch_all(request: Request, path: str):
     if path.startswith("api/") or path.startswith("static/"):
         raise HTTPException(status_code=404, detail="Not found")
     # Try to serve the exact file (e.g. favicon.ico, manifest.json)
-    exact = _FRONTEND_BUILD / path
-    if _FRONTEND_BUILD.is_dir() and exact.is_file():
+    # Only files inside the build folder: "..", absolute paths and symlinks that leave it get index.html instead.
+    try:
+        root = _FRONTEND_BUILD.resolve()
+        exact = (root / path).resolve()
+        inside = exact.is_relative_to(root) and exact.is_file()
+    except (OSError, ValueError, RuntimeError):
+        inside = False
+    if inside:
         return FileResponse(str(exact))
     # Otherwise serve index.html for client-side routing
     if _FRONTEND_BUILD.is_dir():
