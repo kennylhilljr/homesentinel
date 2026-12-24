@@ -5,11 +5,12 @@ import plistlib
 import shutil
 import sqlite3
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from tests.macos_stubs import stub_environment
+from tests.macos_stubs import stub_environment, write_stub
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 BACKEND = "com.homesentinel.backend"
@@ -141,6 +142,31 @@ def test_install_builds_the_dashboard_and_retires_the_dev_server(mac):
     assert FRONTEND not in mac.loaded()
     backups = list((mac.runtime / "plist-backups").glob(f"*/{FRONTEND}.plist"))
     assert [b.read_text() for b in backups] == ["old dev server agent"]
+
+
+def test_install_keeps_the_home_latency_of_the_old_agent(mac):
+    # Stands in for plutil -extract, which only exists on a Mac.
+    plutil = """#!/bin/bash
+[ "$1" = "-extract" ] || exit 0
+exec REAL -c 'import plistlib, sys
+print(plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"]["HOME_LATENCY_MS"])' "$4"
+"""
+    write_stub(mac.tmp / "stubs" / "plutil", plutil.replace("REAL", sys.executable))
+
+    def latency():
+        return mac.plist(BACKEND)["EnvironmentVariables"]["HOME_LATENCY_MS"]
+
+    assert mac.install().returncode == 0
+    assert latency() == "3"
+
+    old = {"Label": BACKEND, "EnvironmentVariables": {"HOME_LATENCY_MS": "25"}}
+    (mac.agents / f"{BACKEND}.plist").write_bytes(plistlib.dumps(old))
+    assert mac.install().returncode == 0
+    assert mac.install().returncode == 0
+    assert latency() == "25"
+
+    mac.env["HOME_LATENCY_MS"] = "fast"
+    assert mac.install().returncode == 64
 
 
 def test_reinstall_keeps_the_hiboost_choice(mac):
