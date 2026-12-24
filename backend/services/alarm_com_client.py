@@ -4,6 +4,8 @@ Alarm.com API client for HomeSentinel.
 # Handles login, 2FA cookie persistence, device state, and partition commands.
 """
 
+import asyncio
+import time
 import logging
 import os
 from typing import Any, Dict, List, Optional
@@ -41,6 +43,13 @@ class AlarmComClient:
         self._controller = None
         self._session: Optional[aiohttp.ClientSession] = None
         self._logged_in = False
+        self._login_lock = asyncio.Lock()
+        self._reset_login_state()
+
+    def _reset_login_state(self):
+        self._otp_pending = False  # a new login would discard the code being entered
+        self._login_failures = 0
+        self._retry_at = 0.0
 
     def set_credentials(self, username: str, password: str, two_factor_cookie: str = ""):
         """Update credentials and reset session."""
@@ -50,6 +59,7 @@ class AlarmComClient:
             self.two_factor_cookie = two_factor_cookie
         self._controller = None
         self._logged_in = False
+        self._reset_login_state()
 
     async def _ensure_session(self):
         """Create aiohttp session if needed."""
@@ -57,6 +67,11 @@ class AlarmComClient:
             self._session = aiohttp.ClientSession()
 
     async def login(self) -> Dict[str, Any]:
+        """Log in because the user asked to, whatever happened before."""
+        async with self._login_lock:
+            return await self._login()
+
+    async def _login(self) -> Dict[str, Any]:
         """Authenticate with Alarm.com. Returns status info.
         Raises AlarmComAuthError on failure, or returns OTP info if 2FA needed.
         """
@@ -85,9 +100,11 @@ class AlarmComClient:
         try:
             await self._controller.async_login()
             self._logged_in = True
+            self._reset_login_state()
             return {"success": True, "message": "Logged in to Alarm.com"}
         except OtpRequired as e:
             # 2FA required — caller must handle OTP flow
+            self._otp_pending = True
             return {
                 "success": False,
                 "otp_required": True,
@@ -96,10 +113,17 @@ class AlarmComClient:
             }
         except AuthenticationFailed as e:
             self._logged_in = False
+            self._delay_next_login()
             raise AlarmComAuthError(f"Login failed: {e}")
         except Exception as e:
             self._logged_in = False
+            self._delay_next_login()
             raise AlarmComAPIError(f"Login error: {e}")
+
+    def _delay_next_login(self):
+        """Wait longer after each failure before a read logs in again."""
+        self._login_failures += 1
+        self._retry_at = time.monotonic() + min(60 * 2 ** (self._login_failures - 1), 3600)
 
     async def request_otp(self, method: str = "app") -> Dict[str, Any]:
         """Request OTP code via specified method (app, email, sms)."""
@@ -138,6 +162,7 @@ class AlarmComClient:
             if cookie:
                 self.two_factor_cookie = cookie
             self._logged_in = True
+            self._reset_login_state()
             return {
                 "success": True,
                 "two_factor_cookie": self.two_factor_cookie,
@@ -148,8 +173,14 @@ class AlarmComClient:
 
     async def _ensure_logged_in(self):
         """Ensure we're logged in, attempt login if not."""
-        if not self._logged_in or not self._controller:
-            result = await self.login()
+        async with self._login_lock:
+            if self._logged_in and self._controller:
+                return
+            if self._otp_pending:
+                raise AlarmComAuthError("2FA required, complete the code entry first")
+            if time.monotonic() < self._retry_at:
+                raise AlarmComAuthError("The last login failed; trying again later")
+            result = await self._login()
             if result.get("otp_required"):
                 raise AlarmComAuthError("2FA required — complete OTP flow first")
 

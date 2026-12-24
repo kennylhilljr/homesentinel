@@ -51,6 +51,7 @@ _CLIENT_LIST_RETRY_INTERVAL = 300  # re-check every 5 min
 _NODE_CLIENT_RETRY_INTERVAL = 300
 _node_client_failed: Dict[str, float] = {}      # node MAC -> time of last failure
 _per_node_clients: Dict[str, Dict[str, Any]] = {}  # client MAC -> client, from the last per-node read
+_per_node_read_at = 0.0  # when a node last answered
 
 try:
     from Crypto.Cipher import AES, PKCS1_v1_5
@@ -138,7 +139,9 @@ class DecoClient:
     """
 
     DEFAULT_CLOUD_ENDPOINT = "https://wap.tplinkcloud.com"
-    DEFAULT_LOCAL_ENDPOINT = "http://192.168.12.188"
+    # No guessed address: a local login sends the TP-Link password to whatever
+    # answers, so it happens only at an address the owner configured.
+    DEFAULT_LOCAL_ENDPOINT = ""
 
     TOKEN_REFRESH_MARGIN = 300  # 5 minutes
     SESSION_TIMEOUT = 3600  # 1 hour
@@ -151,7 +154,7 @@ class DecoClient:
         verify_ssl: bool = True,
     ):
         self.cloud_endpoint = cloud_endpoint or self.DEFAULT_CLOUD_ENDPOINT
-        self.local_endpoint = local_endpoint or self.DEFAULT_LOCAL_ENDPOINT
+        self.local_endpoint = local_endpoint or os.getenv("DECO_LOCAL_ENDPOINT", "")
         self.use_cloud = use_cloud
         self.active_endpoint = self.cloud_endpoint if use_cloud else self.local_endpoint
 
@@ -308,6 +311,11 @@ class DecoClient:
                 "pycryptodome is required for local Deco API. Install with: pip install pycryptodome"
             )
 
+        if not self.local_endpoint:
+            raise APIConnectionError(
+                "No Deco local address configured, so no password was sent. "
+                "Set DECO_LOCAL_ENDPOINT to the main Deco's address."
+            )
         host = self.local_endpoint.rstrip("/")
         self._encryption = DecoEncryption()
 
@@ -327,7 +335,7 @@ class DecoClient:
             self._pwd_ee = pwd_keys[1]
             logger.info(f"Got password RSA key (modulus length: {len(self._pwd_nn)} hex chars)")
         except Exception as e:
-            raise APIConnectionError(f"Failed to get password RSA keys: {e}; Response: {response.text}")
+            raise APIConnectionError(f"Failed to get password RSA keys: {type(e).__name__}")
 
         # Step 2: Get sequence number and signature RSA key
         logger.info("Requesting sequence number and signature RSA key")
@@ -347,7 +355,7 @@ class DecoClient:
             self._sig_ee = sig_keys[1]
             logger.info(f"Got sequence number: {self._seq}")
         except Exception as e:
-            raise APIConnectionError(f"Failed to get auth sequence: {e}; Response: {response.text}")
+            raise APIConnectionError(f"Failed to get auth sequence: {type(e).__name__}")
 
         # Step 3: Encrypt password and build login request
         crypted_pwd = self._encryption.rsa_encrypt(password, self._pwd_nn, self._pwd_ee)
@@ -386,7 +394,7 @@ class DecoClient:
             raise InvalidCredentialsError("Login rejected (403). Keys may have expired.")
 
         if response.status_code != 200:
-            raise APIConnectionError(f"Local login failed: HTTP {response.status_code}: {response.text}")
+            raise APIConnectionError(f"Local login failed: HTTP {response.status_code}")
 
         # Step 5: Decrypt response and extract session tokens
         try:
@@ -407,7 +415,7 @@ class DecoClient:
             self._session_start = datetime.now()
             self._token_expiry = self._session_start + timedelta(seconds=self.SESSION_TIMEOUT)
 
-            logger.info(f"Local Deco authenticated. stok={self._stok[:8]}..., sysauth={self._sysauth[:8]}...")
+            logger.info("Local Deco authenticated")
             return self._stok
 
         except (KeyError, json.JSONDecodeError) as e:
@@ -446,11 +454,12 @@ class DecoClient:
                 verify=self.verify_ssl,
             )
         except requests.exceptions.RequestException as e:
-            raise APIConnectionError(f"Local request failed: {e}")
+            # The exception text holds the URL, which holds the session token.
+            raise APIConnectionError(f"Local request failed: {type(e).__name__}") from None
 
         if response.status_code == 403:
             logger.warning(f"Local API 403 response body: {response.text[:200]}")
-            logger.warning(f"Local API 403 request URL: {url}")
+            logger.warning(f"Local API 403 request path: {path}")
             if _retry:
                 raise APIConnectionError("Local API session rejected after re-authentication (403)")
             # Session expired, re-authenticate once
@@ -462,7 +471,7 @@ class DecoClient:
             return self._local_encrypted_request(path, data, _retry=True)
 
         if response.status_code != 200:
-            raise APIConnectionError(f"Local API request failed: HTTP {response.status_code}: {response.text}")
+            raise APIConnectionError(f"Local API request failed: HTTP {response.status_code}")
 
         # Decrypt response
         try:
@@ -498,7 +507,7 @@ class DecoClient:
         except (json.JSONDecodeError, APIConnectionError):
             raise
         except Exception as e:
-            raise APIConnectionError(f"Failed to decode local API response: {e}; Raw: {response.text}")
+            raise APIConnectionError(f"Failed to decode local API response: {type(e).__name__}")
 
     def get_session_token(self) -> str:
         if self._should_refresh_token():
@@ -541,11 +550,11 @@ class DecoClient:
                 verify=self.verify_ssl,
             )
         except requests.exceptions.ConnectionError as e:
-            raise APIConnectionError(f"Failed to connect: {e}")
+            raise APIConnectionError(f"Failed to connect: {type(e).__name__}") from None
         except requests.exceptions.Timeout as e:
-            raise APIConnectionError(f"Request timed out: {e}")
+            raise APIConnectionError(f"Request timed out: {type(e).__name__}") from None
         except requests.exceptions.RequestException as e:
-            raise APIConnectionError(f"Request failed: {e}")
+            raise APIConnectionError(f"Request failed: {type(e).__name__}") from None
 
         if response.status_code == 401:
             self._session_token = None
@@ -753,6 +762,8 @@ class DecoClient:
                     _node_client_failed.pop(node_mac, None)
 
         if answered:
+            global _per_node_read_at
+            _per_node_read_at = _time.time()
             _per_node_clients.clear()
             for clients in answered.values():
                 for client in clients:
@@ -772,6 +783,9 @@ class DecoClient:
         except Exception as e:
             logger.warning(f"Per-node client fallback unavailable: {e}")
             return []
+        import time as _time
+        if _time.time() - _per_node_read_at > _NODE_CLIENT_RETRY_INTERVAL:
+            return []  # no node has answered for too long to call these online
         clients = []
         for client in _per_node_clients.values():
             item = dict(client)

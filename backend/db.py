@@ -33,6 +33,7 @@ class Database:
         self.db_path = db_path
         self.connection = None
         self.lock = threading.RLock()
+        self._depth = 0  # nested users of the shared connection
         self._ensure_db_dir()
         self._init_db()
 
@@ -58,13 +59,28 @@ class Database:
             raise
 
     @contextmanager
+    def _rollback_on_error(self):
+        """Under the lock, undo a half-done group of writes when it fails, so
+        the next caller's commit cannot save it. Only the outermost use does so."""
+        self._depth += 1
+        try:
+            yield
+        except BaseException:
+            if self._depth == 1 and self.connection is not None:
+                self.connection.rollback()
+            raise
+        finally:
+            self._depth -= 1
+
+    @contextmanager
     def get_connection(self):
         """Get the shared connection for reads, holding the connection lock."""
         with self.lock:
             if self.connection is None:
                 self._init_db()
             try:
-                yield self.connection
+                with self._rollback_on_error():
+                    yield self.connection
             except sqlite3.Error as e:
                 logger.error(f"Database error: {e}")
                 raise
@@ -81,7 +97,8 @@ class Database:
             self._init_db()
         with self.lock:
             try:
-                yield self.connection
+                with self._rollback_on_error():
+                    yield self.connection
             except sqlite3.Error as e:
                 logger.error(f"Database write error: {e}")
                 raise
@@ -126,11 +143,10 @@ class Database:
                     with open(migration_path, 'r') as f:
                         migration_sql = f.read()
 
-                    # Execute migration
-                    conn.executescript(migration_sql)
-                    conn.commit()
-
-                    # Record migration
+                    # One transaction for the file and its record, so an
+                    # interrupted migration leaves nothing behind. A failure is
+                    # rolled back by get_connection().
+                    conn.executescript(f"BEGIN IMMEDIATE;\n{migration_sql}")
                     conn.execute(
                         "INSERT INTO migrations (name) VALUES (?)",
                         (migration_file,)
@@ -144,9 +160,10 @@ class Database:
 
     def close(self):
         """Close database connection"""
-        if self.connection:
-            self.connection.close()
-            logger.info("Database connection closed")
+        with self.lock:  # a scan may still be writing on another thread
+            if self.connection:
+                self.connection.close()
+                logger.info("Database connection closed")
 
     def __enter__(self):
         return self
@@ -239,7 +256,8 @@ class NetworkDeviceRepository:
     def update_device_metadata(self, device_id: str, friendly_name: Optional[str] = None,
                                device_type: Optional[str] = None, vendor_name: Optional[str] = None,
                                notes: Optional[str] = None,
-                               preferred_deco_node: Optional[str] = "UNSET") -> Optional[dict]:
+                               preferred_deco_node: Optional[str] = "UNSET",
+                               hostname: Optional[str] = None) -> Optional[dict]:
         """Update device metadata.
         # 2026-03-11: preferred_deco_node uses sentinel "UNSET" to distinguish
         # between "not provided" and "explicitly set to None (auto mode)".
@@ -250,6 +268,9 @@ class NetworkDeviceRepository:
                 updates = []
                 params = []
 
+                if hostname is not None:
+                    updates.append("hostname = ?")
+                    params.append(hostname)
                 if friendly_name is not None:
                     updates.append("friendly_name = ?")
                     params.append(friendly_name)

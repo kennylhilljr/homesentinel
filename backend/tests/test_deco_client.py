@@ -292,7 +292,7 @@ class TestDecoClientAuthentication:
     def test_authentication_local_returns_stok_as_session_token(self, mock_post):
         """Local LuCI login: RSA/AES handshake yields stok + sysauth cookie"""
         with patch.dict(os.environ, CLOUD_ENV):
-            client = DecoClient(use_cloud=False)
+            client = DecoClient(local_endpoint="http://192.0.2.1", use_cloud=False)
             router = FakeLocalDeco(client, stok="stok_local_1", sysauth="cookie_1")
             mock_post.side_effect = router
 
@@ -306,9 +306,9 @@ class TestDecoClientAuthentication:
 
             urls = [c[0][0] for c in mock_post.call_args_list]
             assert urls == [
-                f"{DecoClient.DEFAULT_LOCAL_ENDPOINT}/cgi-bin/luci/;stok=/login?form=keys",
-                f"{DecoClient.DEFAULT_LOCAL_ENDPOINT}/cgi-bin/luci/;stok=/login?form=auth",
-                f"{DecoClient.DEFAULT_LOCAL_ENDPOINT}/cgi-bin/luci/;stok=/login?form=login",
+                f"{client.local_endpoint}/cgi-bin/luci/;stok=/login?form=keys",
+                f"{client.local_endpoint}/cgi-bin/luci/;stok=/login?form=auth",
+                f"{client.local_endpoint}/cgi-bin/luci/;stok=/login?form=login",
             ]
             # Login body is AES-encrypted and decrypts to the login operation
             login_body = mock_post.call_args_list[2][1]["data"]
@@ -321,7 +321,7 @@ class TestDecoClientAuthentication:
     def test_authentication_local_rejected_raises_invalid_credentials(self, mock_post):
         """Local login HTTP 403 is reported as invalid credentials"""
         with patch.dict(os.environ, CLOUD_ENV):
-            client = DecoClient(use_cloud=False)
+            client = DecoClient(local_endpoint="http://192.0.2.1", use_cloud=False)
             mock_post.side_effect = FakeLocalDeco(client, login_status=403)
 
             with pytest.raises(InvalidCredentialsError, match="403"):
@@ -343,7 +343,7 @@ class TestDecoClientAuthentication:
     def test_authentication_local_api_uses_verify_ssl_true_by_default(self, mock_post):
         """Every local login request uses verify=True by default"""
         with patch.dict(os.environ, CLOUD_ENV):
-            client = DecoClient(use_cloud=False)
+            client = DecoClient(local_endpoint="http://192.0.2.1", use_cloud=False)
             mock_post.side_effect = FakeLocalDeco(client)
             client.authenticate()
 
@@ -354,7 +354,7 @@ class TestDecoClientAuthentication:
     def test_authentication_local_api_uses_verify_ssl_false_when_disabled(self, mock_post):
         """Every local login request uses verify=False when explicitly disabled"""
         with patch.dict(os.environ, CLOUD_ENV):
-            client = DecoClient(use_cloud=False, verify_ssl=False)
+            client = DecoClient(local_endpoint="http://192.0.2.1", use_cloud=False, verify_ssl=False)
             mock_post.side_effect = FakeLocalDeco(client)
             client.authenticate()
 
@@ -574,7 +574,7 @@ class TestDecoClientAPIRequests:
     def test_post_request_uses_verify_ssl_false_when_disabled(self, mock_post):
         """Local login and encrypted data requests all use verify=False when disabled"""
         with patch.dict(os.environ, CLOUD_ENV):
-            client = DecoClient(use_cloud=False, verify_ssl=False)
+            client = DecoClient(local_endpoint="http://192.0.2.1", use_cloud=False, verify_ssl=False)
             router = FakeLocalDeco(client, endpoints={
                 "admin/wireless?form=wlan": {"ssid": "TestSSID"},
             })
@@ -668,7 +668,7 @@ class TestDecoClientIntegration:
     def test_complete_workflow_login_and_fetch_devices(self, mock_post):
         """Local LuCI workflow: RSA login, fetch nodes, fetch clients, logout on close"""
         with patch.dict(os.environ, CLOUD_ENV):
-            client = DecoClient(use_cloud=False)
+            client = DecoClient(local_endpoint="http://192.0.2.1", use_cloud=False)
             router = FakeLocalDeco(client, stok="workflow_stok", endpoints={
                 "admin/device?form=device_list": {
                     "device_list": [{"mac": "8C-90-2D-2D-9A-20", "name": _b64("Router"), "role": "master"}],

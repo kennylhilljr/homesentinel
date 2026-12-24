@@ -16,7 +16,7 @@ from datetime import datetime, timedelta
 from typing import Any, Dict, Optional
 
 import requests
-from services import availability
+from services import availability, router_ssh
 from services.availability import fail_fast_session
 from services.synchronized import synchronized
 
@@ -539,12 +539,10 @@ class ChesterClient:
         enabled: bool,
     ) -> Dict[str, Any]:
         """Apply the static lease via SSH + uci. Requires SSH on the Chester."""
-        ssh_host = os.getenv("CHESTER_SSH_HOST", self.host)
-        ssh_port = int(os.getenv("CHESTER_SSH_PORT", "22"))
-        ssh_user = os.getenv("CHESTER_SSH_USERNAME", "root")
-        ssh_password = os.getenv("CHESTER_SSH_PASSWORD", self.password)
+        creds = router_ssh.settings(self.host, self.password)
+        ssh_host, ssh_port = creds["host"], creds["port"]
 
-        if not ssh_password:
+        if not creds["password"] and not os.path.exists(creds["key_path"]):
             return {
                 "success": False,
                 "method": "ssh-uci",
@@ -553,7 +551,7 @@ class ChesterClient:
             }
 
         try:
-            import paramiko
+            import paramiko  # noqa: F401
         except ImportError:
             return {
                 "success": False,
@@ -575,7 +573,7 @@ class ChesterClient:
         remove_block = (
             "while idx=$(uci show dhcp 2>/dev/null | "
             f"grep -i \"=.*{mac_norm}\" | head -n1 | cut -d. -f2 | cut -d= -f1); "
-            "[ -n \"$idx\" ]; do uci delete dhcp.$idx; done"
+            "[ -n \"$idx\" ]; do uci delete dhcp.$idx || exit 1; done"
         )
 
         if enabled:
@@ -590,18 +588,8 @@ class ChesterClient:
         else:
             command = f"{remove_block}; uci commit dhcp && /etc/init.d/dnsmasq reload"
 
-        client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         try:
-            client.connect(
-                hostname=ssh_host,
-                port=ssh_port,
-                username=ssh_user,
-                password=ssh_password,
-                timeout=self.timeout,
-                allow_agent=False,
-                look_for_keys=False,
-            )
+            client, _ = router_ssh.connect(creds, self.timeout)
         except Exception as e:
             logger.error(f"SSH connect to Chester {ssh_host}:{ssh_port} failed: {e}")
             return {
@@ -613,9 +601,11 @@ class ChesterClient:
 
         try:
             stdin, stdout, stderr = client.exec_command(command, timeout=self.timeout)
-            exit_code = stdout.channel.recv_exit_status()
+            # Read first: read() honours the channel timeout, recv_exit_status()
+            # would block forever if the router stalls.
             stdout_text = stdout.read().decode("utf-8", errors="replace").strip()
             stderr_text = stderr.read().decode("utf-8", errors="replace").strip()
+            exit_code = stdout.channel.recv_exit_status()
         except Exception as e:
             logger.error(f"SSH exec on Chester failed: {e}")
             return {
@@ -658,15 +648,13 @@ class ChesterClient:
         2026-10-13: Used to read the router's neighbor table, leases and DHCP
         reservations. Uses the same SSH settings as the static-lease path.
         """
-        ssh_host = os.getenv("CHESTER_SSH_HOST", self.host)
-        ssh_port = int(os.getenv("CHESTER_SSH_PORT", "22"))
-        ssh_user = os.getenv("CHESTER_SSH_USERNAME", "root")
-        ssh_password = os.getenv("CHESTER_SSH_PASSWORD", self.password)
-        if not ssh_password:
+        creds = router_ssh.settings(self.host, self.password)
+        ssh_host, ssh_port = creds["host"], creds["port"]
+        if not creds["password"] and not os.path.exists(creds["key_path"]):
             raise ChesterAuthError("No SSH password configured (set CHESTER_SSH_PASSWORD or Chester admin password)")
 
         try:
-            import paramiko
+            import paramiko  # noqa: F401
         except ImportError as e:
             raise ChesterAPIError("paramiko not installed, cannot run SSH commands") from e
 
@@ -676,18 +664,11 @@ class ChesterClient:
         except availability.DeviceUnavailableError as e:
             raise ChesterAPIError(str(e)) from e
 
-        client = paramiko.SSHClient()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        client = None
         try:
             try:
-                client.connect(
-                    hostname=ssh_host,
-                    port=ssh_port,
-                    username=ssh_user,
-                    password=ssh_password,
-                    timeout=min(self.timeout, availability.SSH_CONNECT_TIMEOUT),
-                    allow_agent=False,
-                    look_for_keys=False,
+                client, _ = router_ssh.connect(
+                    creds, min(self.timeout, availability.SSH_CONNECT_TIMEOUT)
                 )
             except OSError:
                 breaker.record_failure()

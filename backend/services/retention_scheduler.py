@@ -55,7 +55,10 @@ class RetentionScheduler:
                 CronTrigger(hour=self.cleanup_hour, minute=0, second=0),
                 id="retention_cleanup",
                 name="Retention Cleanup Task",
-                replace_existing=True
+                replace_existing=True,
+                # Run late rather than never if the Mac was asleep at the hour.
+                misfire_grace_time=None,
+                coalesce=True
             )
 
             self.scheduler.start()

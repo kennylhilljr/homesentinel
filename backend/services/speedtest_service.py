@@ -9,9 +9,8 @@ Also captures Chester cellular signal data at time of test for correlation.
 2026-08-07: Replaced the `sshpass` + `ssh` subprocess with paramiko, which is
 already a dependency and is how chester_client.py talks to the router. This
 drops the sshpass requirement, keeps the router password off the process
-command line, and restores host key verification (trust on first use against a
-dedicated known_hosts file, rather than the old StrictHostKeyChecking=no).
-Auth order is key first, password second.
+command line, and restores host key verification. The connection itself is in
+router_ssh.py, which requires a pinned host key.
 """
 
 import functools
@@ -22,23 +21,24 @@ import socket
 import uuid
 from contextlib import nullcontext
 from datetime import datetime, timedelta
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
+
+from services import router_ssh
+from services.router_ssh import SETUP_HINT
 
 logger = logging.getLogger(__name__)
-
-# Dedicated key for this integration, so revoking it does not affect any other
-# SSH access. Override with CHESTER_SSH_KEY.
-DEFAULT_KEY_PATH = "~/.ssh/homesentinel_chester"
-# Separate known_hosts so a router firmware reflash that rotates the host key
-# does not require touching the user's main ~/.ssh/known_hosts.
-DEFAULT_KNOWN_HOSTS = "~/.ssh/homesentinel_known_hosts"
 
 CONNECT_TIMEOUT_SECONDS = 10
 SPEEDTEST_TIMEOUT_SECONDS = 180  # speedtest can take up to ~2 min
 SPEEDTEST_COMMAND = "speedtest --format=json --accept-license --accept-gdpr"
 
-SETUP_HINT = "run ./scripts/setup-chester-ssh-key.sh to install the key on Chester"
+
+def _number_or_none(value: Any) -> Optional[float]:
+    """The router reports a missing signal reading as an empty string."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _holds_db_lock(method):
@@ -73,85 +73,7 @@ class SpeedTestService:
         """
         client_host = getattr(self.chester_client, "host", None) if self.chester_client else None
         client_password = getattr(self.chester_client, "password", None) if self.chester_client else None
-        return {
-            "host": os.getenv("CHESTER_SSH_HOST", client_host or "192.168.12.1"),
-            "port": int(os.getenv("CHESTER_SSH_PORT", "22")),
-            "username": os.getenv("CHESTER_SSH_USERNAME", "root"),  # SSH always uses root, not admin
-            "password": os.getenv("CHESTER_SSH_PASSWORD", client_password or ""),
-            "key_path": os.path.expanduser(os.getenv("CHESTER_SSH_KEY", DEFAULT_KEY_PATH)),
-            "key_passphrase": os.getenv("CHESTER_SSH_KEY_PASSPHRASE") or None,
-            "known_hosts": os.path.expanduser(
-                os.getenv("CHESTER_SSH_KNOWN_HOSTS", DEFAULT_KNOWN_HOSTS)
-            ),
-        }
-
-    def _ssh_connect(self, creds: Dict[str, Any]) -> Tuple[Any, str]:
-        """Open an SSH connection to Chester, preferring key auth.
-
-        Returns (client, auth_method). Raises paramiko/socket exceptions on
-        failure so the caller can map them to user-facing messages.
-        """
-        import paramiko
-
-        client = paramiko.SSHClient()
-
-        # Trust on first use: pin whatever host key the router presents on the
-        # first connect, then reject silently changed keys on later connects.
-        # paramiko raises BadHostKeyException on mismatch regardless of policy.
-        known_hosts = Path(creds["known_hosts"])
-        known_hosts.parent.mkdir(parents=True, exist_ok=True)
-        if not known_hosts.exists():
-            known_hosts.touch(mode=0o600)
-        client.load_host_keys(str(known_hosts))
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-
-        common = {
-            "hostname": creds["host"],
-            "port": creds["port"],
-            "username": creds["username"],
-            "timeout": CONNECT_TIMEOUT_SECONDS,
-            "banner_timeout": CONNECT_TIMEOUT_SECONDS,
-            "auth_timeout": CONNECT_TIMEOUT_SECONDS,
-            # Only use the key we were explicitly given; never sweep in the
-            # user's default keys or agent identities.
-            "allow_agent": False,
-            "look_for_keys": False,
-        }
-
-        key_path = creds["key_path"]
-        key_error = None
-        if os.path.exists(key_path):
-            try:
-                client.connect(
-                    key_filename=key_path,
-                    passphrase=creds["key_passphrase"],
-                    **common,
-                )
-                logger.info(f"Chester SSH authenticated with key {key_path}")
-                return client, "key"
-            except (paramiko.ssh_exception.NoValidConnectionsError, socket.timeout):
-                # Network-level failure — a password retry would fail identically.
-                raise
-            except paramiko.BadHostKeyException:
-                raise
-            except (paramiko.AuthenticationException, paramiko.SSHException) as e:
-                # Key rejected by the router, or unreadable/encrypted locally.
-                key_error = str(e) or e.__class__.__name__
-                logger.warning(f"Chester key auth failed ({key_error}); trying password")
-        else:
-            key_error = f"no key at {key_path}"
-            logger.warning(f"Chester SSH key not found at {key_path}; using password auth")
-
-        if creds["password"]:
-            client.connect(password=creds["password"], **common)
-            logger.warning(
-                f"Chester SSH using password auth ({key_error}) — {SETUP_HINT}"
-            )
-            return client, "password"
-
-        raise paramiko.AuthenticationException(
-            f"{key_error} and no password configured — {SETUP_HINT}"
-        )
+        return router_ssh.settings(client_host or "192.168.12.1", client_password or "")
 
     def run_speedtest(self) -> Dict[str, Any]:
         """SSH into Chester router and run Ookla speedtest.
@@ -188,7 +110,7 @@ class SpeedTestService:
             # 2026-08-07: SSH into Chester over paramiko and run speedtest with
             # JSON output. Key auth preferred; password is the fallback.
             logger.info(f"Running speedtest on Chester router at {creds['host']}...")
-            client, auth_method = self._ssh_connect(creds)
+            client, auth_method = router_ssh.connect(creds, CONNECT_TIMEOUT_SECONDS)
 
             _, stdout_f, stderr_f = client.exec_command(
                 SPEEDTEST_COMMAND, timeout=SPEEDTEST_TIMEOUT_SECONDS
@@ -350,7 +272,7 @@ class SpeedTestService:
                     })
             return {
                 "cellular_band": info.get("band", ""),
-                "cellular_rsrp": info.get("rsrp"),
+                "cellular_rsrp": _number_or_none(info.get("rsrp")),
                 "cellular_rsrq": info.get("rsrq"),
                 "cellular_sinr": info.get("sinr"),
                 "cellular_connection_type": info.get("connection_type", ""),

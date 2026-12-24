@@ -41,16 +41,17 @@ class LocalServiceMonitor:
         except Exception as exc:
             return False, round((time.monotonic() - started) * 1000, 1), type(exc).__name__
 
-    def _listeners(self) -> list[dict[str, Any]]:
+    def _listeners(self) -> Optional[list[dict[str, Any]]]:
+        """Listening sockets, or None when lsof could not say."""
         try:
             result = self.runner(
                 ["lsof", "-nP", "-iTCP", "-sTCP:LISTEN"], capture_output=True,
                 text=True, timeout=3, check=False,
             )
         except (subprocess.SubprocessError, OSError):
-            return []
+            return None
         if result.returncode not in (0, 1):
-            return []
+            return None
         listeners = []
         for line in result.stdout.splitlines()[1:]:
             fields = line.split(None, 8)
@@ -68,7 +69,8 @@ class LocalServiceMonitor:
         return listeners
 
     def snapshot(self) -> dict[str, Any]:
-        listeners = self._listeners()
+        found = self._listeners()
+        listeners = found or []
         by_port: dict[int, list[dict[str, Any]]] = {}
         for listener in listeners:
             by_port.setdefault(listener["port"], []).append(listener)
@@ -105,7 +107,8 @@ class LocalServiceMonitor:
                                  "connections": 0, "expected": False,
                                  "controllable": False, **listener})
         services.sort(key=lambda item: item["port"])
-        self._record(services)
+        if found is not None:  # a failed lsof is not evidence that anything stopped
+            self._record(services)
         self._enrich_history(services)
         statuses = ("healthy", "degraded", "down", "listening")
         summary = {"total": len(services),

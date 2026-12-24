@@ -1,0 +1,373 @@
+"""Regression tests for the scanner, database and service fixes from the audit."""
+
+import asyncio
+import subprocess
+import sys
+import types
+from datetime import datetime, timedelta, timezone
+from unittest import mock
+
+import pytest
+import requests
+
+from db import Database
+from services import deco_client as deco
+from services import polling_service
+from services.alarm_com_client import AlarmComAuthError, AlarmComClient
+from services.device_scanner import (
+    SOURCE_FAILURE_GRACE_SCANS,
+    DeviceInfo,
+    NetworkDeviceService,
+)
+from services.digest_service import DigestService
+from services.event_service import EventService
+from services.health_service import NetworkHealthService
+from services.local_service_monitor import LocalServiceMonitor
+from services.retention_cleanup import RetentionCleanupService
+from services.retention_scheduler import RetentionScheduler
+from services.speedtest_service import SpeedTestService
+
+SUBNET = "192.168.1.0/24"
+ARP_MAC = "aa:bb:cc:00:00:01"
+DECO_MAC = "aa:bb:cc:00:00:02"
+
+
+@pytest.fixture
+def db(tmp_path):
+    database = Database(str(tmp_path / "test.db"))
+    database.run_migrations()
+    yield database
+    database.close()
+
+
+@pytest.fixture
+def events(db):
+    return EventService(db)
+
+
+@pytest.fixture
+def scanner(db, events):
+    service = NetworkDeviceService(db)
+    service.set_event_service(events)
+    service.arp_scanner = mock.MagicMock()
+    service.arp_scanner.scan_subnet.return_value = [DeviceInfo(ARP_MAC, "192.168.1.10")]
+    service.dhcp_parser.parse_dhcp_leases = lambda: []
+    service.oui_service = mock.MagicMock()
+    service.oui_service.lookup_vendor.return_value = "Unknown Vendor"
+    return service
+
+
+def _deco(clients):
+    client = mock.MagicMock()
+    client.get_client_list_local.return_value = clients
+    client.get_topology_local.return_value = {"nodes": []}
+    return client
+
+
+def _types(events, scanner, mac):
+    device_id = scanner.get_device_by_mac(mac)["device_id"]
+    return sorted(e["event_type"] for e in events.get_events(device_id=device_id))
+
+
+def test_a_device_only_the_mesh_sees_raises_a_new_device_alert(scanner, events):
+    scanner._deco_client = _deco([{"mac": DECO_MAC, "ip": "192.168.1.20"}])
+    scanner.scan_and_update(SUBNET)
+
+    device_id = scanner.get_device_by_mac(DECO_MAC)["device_id"]
+    alerts = events.get_alerts(device_id=device_id)
+    assert [a["alert_type"] for a in alerts] == ["new_device"]
+
+
+def test_a_returning_device_gets_a_connected_event(scanner, events):
+    present = scanner.arp_scanner.scan_subnet.return_value
+    other = [DeviceInfo(DECO_MAC, "192.168.1.20")]
+    for found in (present, other, present):
+        scanner.arp_scanner.scan_subnet.return_value = found
+        scanner.scan_and_update(SUBNET)
+
+    assert _types(events, scanner, ARP_MAC) == [
+        "connected",
+        "disconnected",
+        "new_device",
+    ]
+
+
+def test_a_failed_source_does_not_take_its_devices_offline(scanner, events):
+    mesh = scanner._deco_client = _deco([{"mac": DECO_MAC, "ip": "192.168.1.20"}])
+    scanner.scan_and_update(SUBNET)
+    mesh.get_client_list_local.side_effect = TimeoutError("deco")
+
+    for _ in range(SOURCE_FAILURE_GRACE_SCANS - 1):
+        scanner.scan_and_update(SUBNET)
+    assert scanner.get_device_by_mac(DECO_MAC)["status"] == "online"
+
+    # A source that stays broken cannot keep a departed device online for ever.
+    scanner.scan_and_update(SUBNET)
+    assert scanner.get_device_by_mac(DECO_MAC)["status"] == "offline"
+
+
+def test_a_device_leaves_at_once_when_the_sources_that_saw_it_work(scanner):
+    scanner._deco_client = _deco([{"mac": DECO_MAC, "ip": "192.168.1.20"}])
+    scanner.arp_scanner.scan_subnet.return_value = [
+        DeviceInfo(ARP_MAC, "192.168.1.10"),
+        DeviceInfo("aa:bb:cc:00:00:03", "192.168.1.30"),
+    ]
+    scanner.scan_and_update(SUBNET)
+    scanner._deco_client.get_client_list_local.side_effect = TimeoutError("deco")
+    scanner.arp_scanner.scan_subnet.return_value = [DeviceInfo(ARP_MAC, "192.168.1.10")]
+    scanner.scan_and_update(SUBNET)
+
+    assert scanner.get_device_by_mac("aa:bb:cc:00:00:03")["status"] == "offline"
+
+
+def test_a_failed_alert_write_is_tried_again(scanner, events, monkeypatch):
+    scanner.scan_and_update(SUBNET)
+    scanner.arp_scanner.scan_subnet.return_value = [
+        DeviceInfo(DECO_MAC, "192.168.1.20")
+    ]
+    with monkeypatch.context() as broken:
+        broken.setattr(events, "create_alert", mock.Mock(side_effect=OSError("full")))
+        scanner.scan_and_update(SUBNET)
+    assert scanner.get_device_by_mac(ARP_MAC)["status"] == "online"
+
+    scanner.scan_and_update(SUBNET)
+    device_id = scanner.get_device_by_mac(ARP_MAC)["device_id"]
+    alerts = events.get_alerts(device_id=device_id)
+    assert "device_offline" in [a["alert_type"] for a in alerts]
+
+
+def test_a_scan_keeps_the_name_the_user_gave(scanner):
+    scanner.arp_scanner.scan_subnet.return_value = [
+        DeviceInfo(ARP_MAC, "192.168.1.10", hostname="printer.lan")
+    ]
+    scanner.scan_and_update(SUBNET)
+    device_id = scanner.get_device_by_mac(ARP_MAC)["device_id"]
+    scanner.update_device_friendly_name(device_id, "Office printer")
+    scanner.scan_and_update(SUBNET)
+
+    device = scanner.get_device_by_mac(ARP_MAC)
+    assert device["friendly_name"] == "Office printer"
+    assert device["hostname"] == "printer.lan"
+
+
+def test_digest_counts_events_written_by_the_event_service(db, scanner, events):
+    scanner.scan_and_update(SUBNET)
+    device_id = scanner.get_device_by_mac(ARP_MAC)["device_id"]
+    events.record_event(device_id, "disconnected")
+
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    digest = DigestService(db).compute_daily_digest(today)
+    assert digest["new_devices_count"] == 1
+    assert digest["offline_events"] == 1
+
+
+def test_presence_history_when_the_day_ends_online(scanner, events):
+    scanner.scan_and_update(SUBNET)
+    device_id = scanner.get_device_by_mac(ARP_MAC)["device_id"]
+    events.record_event(device_id, "connected")
+
+    today = events.get_presence_history(device_id)["history"][-1]
+    assert any(today["hourly"])
+
+
+def test_health_score_ignores_an_empty_signal_reading(db):
+    with db.write_connection() as conn:
+        for test_id, when, rsrp in (("a", "-2 hours", -90), ("b", "-1 hours", "")):
+            conn.execute(
+                "INSERT INTO speed_tests (test_id, download_mbps, upload_mbps, "
+                "ping_ms, cellular_rsrp, timestamp) "
+                "VALUES (?, 1, 1, 1, ?, datetime('now', ?))",
+                (test_id, rsrp, when),
+            )
+        conn.commit()
+
+    signal = NetworkHealthService(db).compute_health_score()["breakdown"]["signal"]
+    assert signal["detail"].startswith("-90")
+
+
+def test_an_empty_signal_reading_is_stored_as_none():
+    router = mock.MagicMock()
+    router.get_system_info.return_value = {"rsrp": ""}
+    service = SpeedTestService(db=None, chester_client=router, chester_service=router)
+    assert service._get_cellular_snapshot()["cellular_rsrp"] is None
+
+
+def test_a_failed_group_of_writes_is_rolled_back(db):
+    with db.write_connection() as conn:
+        conn.execute("CREATE TABLE t (x)")
+        conn.commit()
+    with pytest.raises(Exception):
+        with db.write_connection() as conn:
+            conn.execute("INSERT INTO t VALUES (1)")
+            conn.execute("INSERT INTO missing VALUES (1)")
+    with db.write_connection() as conn:
+        conn.commit()
+        assert conn.execute("SELECT COUNT(*) FROM t").fetchone()[0] == 0
+
+
+def test_an_interrupted_migration_leaves_nothing_behind(tmp_path, monkeypatch):
+    folder = tmp_path / "migrations"
+    folder.mkdir()
+    (folder / "001.sql").write_text("CREATE TABLE t (x);")
+    (folder / "002.sql").write_text(
+        "ALTER TABLE t ADD COLUMN y;\nINSERT INTO missing VALUES (1);"
+    )
+    monkeypatch.setattr("db.MIGRATIONS_PATH", str(folder))
+    database = Database(str(tmp_path / "m.db"))
+    with pytest.raises(Exception):
+        database.run_migrations()
+
+    (folder / "002.sql").write_text("ALTER TABLE t ADD COLUMN y;")
+    database.run_migrations()  # would fail with "duplicate column" if half applied
+    database.close()
+
+
+def test_cleanup_keeps_an_event_just_inside_the_retention_period(db, scanner, events):
+    scanner.scan_and_update(SUBNET)
+    device_id = scanner.get_device_by_mac(ARP_MAC)["device_id"]
+    events.record_event(device_id, "connected")
+    events.record_event(device_id, "disconnected")
+    with db.write_connection() as conn:
+        for event_type, age, shift in (
+            ("connected", "-90 days", "+1 minutes"),
+            ("disconnected", "-91 days", "+0 minutes"),
+        ):
+            conn.execute(
+                "UPDATE device_events SET timestamp = datetime('now', ?, ?) "
+                "WHERE event_type = ?",
+                (age, shift, event_type),
+            )
+        conn.commit()
+
+    RetentionCleanupService(db).cleanup_all(90)
+    assert _types(events, scanner, ARP_MAC) == ["connected", "new_device"]
+
+
+def test_a_late_nightly_cleanup_still_runs(db):
+    async def job():
+        scheduler = RetentionScheduler(db)
+        await scheduler.start()
+        try:
+            return scheduler.scheduler.get_job("retention_cleanup")
+        finally:
+            scheduler.scheduler.shutdown(wait=False)
+
+    cleanup = asyncio.run(job())
+    assert cleanup.misfire_grace_time is None
+    assert cleanup.coalesce is True
+
+
+def test_a_failed_lsof_is_not_recorded_as_services_going_down(db):
+    runner = mock.Mock(side_effect=subprocess.TimeoutExpired("lsof", 3))
+    monitor = LocalServiceMonitor(db, runner=runner)
+    monitor.snapshot()
+    assert monitor.get_events() == []
+
+
+def test_a_failed_scan_is_reported_by_the_poller():
+    service = mock.Mock()
+    service.scan_and_update.return_value = {"error": "database is locked"}
+    poller = polling_service.BackgroundPoller(service)
+    asyncio.run(poller._perform_scan())
+
+    assert "database is locked" in poller.last_error
+    assert poller.last_scan_time is None
+
+
+def test_a_lasting_gateway_outage_shows_in_the_status(caplog):
+    poller = polling_service.BackgroundPoller(mock.Mock())
+    down = {"is_home": False, "method": "none", "detail": "unreachable"}
+    for _ in range(polling_service.GATEWAY_FAILURES_BEFORE_ERROR):
+        poller._note_home_status(down)
+    assert "Gateway unreachable" in poller.last_error
+    assert "Gateway down" in caplog.text
+
+    poller._note_home_status({"is_home": True, "method": "gateway", "detail": "ok"})
+    assert poller.last_error is None
+
+
+def test_one_slow_ping_does_not_count_as_away(monkeypatch):
+    output = "time=40.1 ms\ntime=1.2 ms\ntime=1.4 ms\n"
+    monkeypatch.setattr(
+        polling_service.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess([], 0, output, ""),
+    )
+    assert polling_service.check_home_network()["is_home"] is True
+
+
+def test_no_local_login_is_attempted_without_a_configured_address(monkeypatch):
+    monkeypatch.delenv("DECO_LOCAL_ENDPOINT", raising=False)
+    sent = mock.Mock()
+    monkeypatch.setattr(requests.Session, "send", sent)
+    client = deco.DecoClient(use_cloud=True)
+    client.password = "test-password"
+
+    with pytest.raises(deco.APIConnectionError, match="DECO_LOCAL_ENDPOINT"):
+        client.get_client_list_local()
+    sent.assert_not_called()
+
+
+def test_the_configured_address_is_used_in_cloud_mode(monkeypatch):
+    monkeypatch.setenv("DECO_LOCAL_ENDPOINT", "http://192.0.2.5")
+    assert deco.DecoClient(use_cloud=True).local_endpoint == "http://192.0.2.5"
+
+
+def test_cloud_errors_do_not_carry_the_session_token(monkeypatch):
+    client = deco.DecoClient(use_cloud=True)
+    client._session_token = "SECRET-TOKEN"
+    client._token_expiry = datetime.now() + timedelta(hours=1)
+
+    def fail(url, **kwargs):
+        raise requests.exceptions.ConnectionError(f"cannot reach {url}")
+
+    monkeypatch.setattr(client._http_session, "post", fail)
+    with pytest.raises(deco.APIConnectionError) as error:
+        client._cloud_request("getDeviceList")
+    assert "SECRET-TOKEN" not in str(error.value)
+    assert error.value.__suppress_context__
+
+
+def test_stale_per_node_clients_expire(monkeypatch):
+    client = deco.DecoClient(use_cloud=False, local_endpoint="http://192.0.2.5")
+    monkeypatch.setattr(client, "get_topology_local", lambda: {})
+    monkeypatch.setattr(deco, "_per_node_clients", {"x": {"mac": "x"}})
+    monkeypatch.setattr(deco, "_per_node_read_at", 0.0)
+    assert client._clients_from_node_topology() == []
+
+
+def test_alarm_com_reads_do_not_restart_a_login(monkeypatch):
+    logins = []
+
+    class OtpRequired(Exception):
+        pass
+
+    class Failed(Exception):
+        pass
+
+    class Controller:
+        def __init__(self, **kwargs):
+            pass
+
+        async def async_login(self):
+            logins.append(1)
+            raise OtpRequired()
+
+    package = types.ModuleType("pyalarmdotcomajax")
+    package.AlarmController = Controller
+    exceptions = types.ModuleType("pyalarmdotcomajax.exceptions")
+    exceptions.AuthenticationFailed = Failed
+    exceptions.OtpRequired = OtpRequired
+    monkeypatch.setitem(sys.modules, "pyalarmdotcomajax", package)
+    monkeypatch.setitem(sys.modules, "pyalarmdotcomajax.exceptions", exceptions)
+
+    async def run():
+        client = AlarmComClient()
+        client.set_credentials("user@example.com", "test-password")
+        client._ensure_session = mock.AsyncMock()
+        for _ in range(3):
+            with pytest.raises(AlarmComAuthError):
+                await client._ensure_logged_in()
+
+    asyncio.run(run())
+    assert len(logins) == 1

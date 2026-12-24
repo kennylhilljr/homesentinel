@@ -47,14 +47,14 @@ class RetentionCleanupService:
 
                 # Get count before deletion
                 cursor.execute(
-                    "SELECT COUNT(*) FROM device_events WHERE timestamp < ?",
+                    "SELECT COUNT(*) FROM device_events WHERE datetime(timestamp) < datetime(?)",
                     (cutoff_date,)
                 )
                 count_before = cursor.fetchone()[0]
 
                 # Delete old events
                 cursor.execute(
-                    "DELETE FROM device_events WHERE timestamp < ?",
+                    "DELETE FROM device_events WHERE datetime(timestamp) < datetime(?)",
                     (cutoff_date,)
                 )
                 conn.commit()
@@ -103,14 +103,14 @@ class RetentionCleanupService:
 
                 # Get count before deletion
                 cursor.execute(
-                    "SELECT COUNT(*) FROM device_alerts WHERE dismissed = 1 AND dismissed_at < ?",
+                    "SELECT COUNT(*) FROM device_alerts WHERE dismissed = 1 AND datetime(dismissed_at) < datetime(?)",
                     (cutoff_date,)
                 )
                 count_before = cursor.fetchone()[0]
 
                 # Delete old dismissed alerts
                 cursor.execute(
-                    "DELETE FROM device_alerts WHERE dismissed = 1 AND dismissed_at < ?",
+                    "DELETE FROM device_alerts WHERE dismissed = 1 AND datetime(dismissed_at) < datetime(?)",
                     (cutoff_date,)
                 )
                 conn.commit()
@@ -183,7 +183,7 @@ class RetentionCleanupService:
                 from datetime import timedelta
                 cutoff_date = (datetime.now(timezone.utc) - timedelta(days=self.retention_days)).isoformat()
                 cursor.execute(
-                    "SELECT COUNT(*) FROM device_events WHERE timestamp < ?",
+                    "SELECT COUNT(*) FROM device_events WHERE datetime(timestamp) < datetime(?)",
                     (cutoff_date,)
                 )
                 old_events = cursor.fetchone()[0]
@@ -196,7 +196,7 @@ class RetentionCleanupService:
                 dismissed_alerts = cursor.fetchone()[0]
 
                 cursor.execute(
-                    "SELECT COUNT(*) FROM device_alerts WHERE dismissed = 1 AND dismissed_at < ?",
+                    "SELECT COUNT(*) FROM device_alerts WHERE dismissed = 1 AND datetime(dismissed_at) < datetime(?)",
                     (cutoff_date,)
                 )
                 old_dismissed_alerts = cursor.fetchone()[0]

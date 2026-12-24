@@ -18,6 +18,10 @@ from services.synchronized import synchronized
 
 logger = logging.getLogger(__name__)
 
+# Scans a missing device stays online while a source that could see it is
+# failing. Bounded, so a source that stays broken cannot hide departures.
+SOURCE_FAILURE_GRACE_SCANS = 10
+
 
 @dataclass
 class DeviceInfo:
@@ -506,6 +510,8 @@ class NetworkDeviceService:
         self._event_service = None  # Set via set_event_service() for event creation
         self._network_source = None  # Set via set_network_source(): Chester snapshot provider
         self._deco_master_mac: Optional[str] = None  # Deco endpoint follows this node's IP
+        self._seen_by: Dict[str, set] = {}  # MAC -> sources that saw it last
+        self._held_scans: Dict[str, int] = {}  # MAC -> scans kept online despite being missed
 
     def set_network_source(self, source):
         """Set the Chester snapshot source (authoritative IP, presence and reservations).
@@ -673,12 +679,12 @@ class NetworkDeviceService:
 
         return self.device_repo.create_or_update(device_id, mac_address, ip_address)
 
-    def _record_device_event(self, device_id: str, event_type: str, description: str = None):
+    def _record_device_event(self, device_id: str, event_type: str, description: str = None) -> bool:
         """Record a device event if event service is available.
         2026-03-14: Creates events and alerts for device state transitions.
         """
         if not self._event_service:
-            return
+            return True
 
         try:
             # Record the event
@@ -708,6 +714,55 @@ class NetworkDeviceService:
 
         except Exception as e:
             logger.warning(f"Failed to record device event: {e}")
+            return False
+        return True
+
+    def _see_device(self, mac: str, ip: Optional[str], source: str,
+                    hostname: Optional[str] = None) -> tuple:
+        """Save a device a source reported, and record it as new or returning.
+
+        Every source goes through here, because saving the device sets it online
+        and a later pass can no longer tell that it was offline.
+        Returns (device, is_new).
+        """
+        previous = self.get_device_by_mac(mac)
+        device = self.create_or_update_device(mac, ip)
+        if previous is None:
+            vendor = self.oui_service.lookup_vendor(mac)
+            if vendor and vendor != "Unknown Vendor":
+                self.device_repo.update_device_metadata(device['device_id'], vendor_name=vendor)
+            description = f"New device discovered ({source}): {mac}"
+            if ip:
+                description += f" ({ip})"
+            if hostname:
+                description += f" [{hostname}]"
+            self._record_device_event(device['device_id'], 'new_device', description)
+        elif previous.get('status') == 'offline':
+            self._record_device_event(
+                device['device_id'],
+                'connected',
+                f"Device came online (was {previous.get('friendly_name') or mac})"
+            )
+        return device, previous is None
+
+    def _set_scanned_name(self, device: dict, hostname: Optional[str], name: Optional[str]) -> None:
+        """Keep the scanned hostname, and name the device only if it has no name."""
+        current = self.get_device(device['device_id'])
+        changes = {}
+        if hostname and hostname != current.get('hostname'):
+            changes['hostname'] = hostname
+        if name and not current.get('friendly_name'):
+            changes['friendly_name'] = name
+        if changes:
+            self.device_repo.update_device_metadata(current['device_id'], **changes)
+
+    def _keep_online(self, mac: str, failed: set) -> bool:
+        """True while a missed device may only be missing because a source failed."""
+        seen_by = self._seen_by.get(mac)  # unknown after a restart
+        if not failed or (seen_by and not seen_by & failed):
+            return False
+        self._held_scans[mac] = self._held_scans.get(mac, 0) + 1
+        return self._held_scans[mac] < SOURCE_FAILURE_GRACE_SCANS
 
     def get_device(self, device_id: str) -> Optional[dict]:
         """Get device by ID"""
@@ -840,8 +895,14 @@ class NetworkDeviceService:
                 self._update_deco_node_endpoints(snapshot)
             scan_results['devices_found'] = len(merged_devices)
 
-            # Track which MACs are currently online
-            online_macs = set()
+            # Which sources saw each online MAC, and which sources failed.
+            seen: Dict[str, set] = {}
+            failed = set()
+            if not discovered_devices:
+                failed.add('local')
+            if self._network_source is not None and snapshot is None:
+                failed.add('chester')
+            router_online = snapshot.online_neighbors() if snapshot is not None else {}
 
             # ──────────────────────────────────────────────────────────────────
             # Step 4: Persist merged devices to database
@@ -852,39 +913,14 @@ class NetworkDeviceService:
                 hostname = merged_device_info['hostname']
                 source = merged_device_info['source']
 
-                existing = self.get_device_by_mac(mac_address)
-                if existing:
-                    # Update existing device
-                    self.create_or_update_device(mac_address, ip_address)
-                    # Update hostname if we got new info from DHCP
-                    if hostname and hostname != existing.get('hostname'):
-                        self.device_repo.update_device_metadata(existing['device_id'], friendly_name=hostname)
-                    scan_results['devices_updated'] += 1
-                else:
-                    # Create new device
-                    device = self.create_or_update_device(mac_address, ip_address)
-                    # Set hostname from DHCP if available
-                    if hostname:
-                        self.device_repo.update_device_metadata(device['device_id'], friendly_name=hostname)
-                    # Auto-populate vendor from OUI database
-                    vendor = self.oui_service.lookup_vendor(mac_address)
-                    if vendor and vendor != "Unknown Vendor":
-                        self.device_repo.update_device_metadata(device['device_id'], vendor_name=vendor)
-                    scan_results['devices_added'] += 1
-
-                    # 2026-03-14: Record new_device event and alert for newly discovered devices
-                    device_desc = f"New device discovered ({source}): {mac_address}"
-                    if ip_address:
-                        device_desc += f" ({ip_address})"
-                    if hostname:
-                        device_desc += f" [{hostname}]"
-                    self._record_device_event(
-                        device['device_id'],
-                        'new_device',
-                        device_desc
-                    )
-
-                online_macs.add(mac_address)
+                device, is_new = self._see_device(mac_address, ip_address, source, hostname)
+                self._set_scanned_name(device, hostname, hostname)
+                scan_results['devices_added' if is_new else 'devices_updated'] += 1
+                seen.setdefault(mac_address, set()).add(
+                    'chester' if source == 'chester' else 'local'
+                )
+                if mac_address in router_online:
+                    seen[mac_address].add('chester')
 
             if snapshot is not None:
                 self._sync_ips_and_reservations(snapshot)
@@ -896,6 +932,8 @@ class NetworkDeviceService:
             if self._deco_client:
                 try:
                     deco_clients = self._deco_client.get_client_list_local()
+                    if not deco_clients:  # a working mesh always has a client
+                        failed.add('deco')
                     for client in deco_clients:
                         # 2026-03-15: Skip clients the Deco itself reports as offline.
                         # The Deco keeps recently-disconnected clients in its table with
@@ -919,34 +957,26 @@ class NetworkDeviceService:
                         if deco_name in ("network device", "iot_device", ""):
                             deco_name = ""
 
-                        if normalized_mac not in online_macs:
+                        if normalized_mac not in seen:
                             # Device is on Deco but not found by ARP scan — mark it online
-                            existing = self.get_device_by_mac(normalized_mac)
-                            if existing:
-                                self.create_or_update_device(normalized_mac, client_ip or existing.get('current_ip'))
-                                # Sync Deco name if device has no friendly_name yet
-                                if deco_name and not existing.get('friendly_name'):
-                                    self.device_repo.update_device_metadata(existing['device_id'], friendly_name=deco_name)
-                            else:
-                                device = self.create_or_update_device(normalized_mac, client_ip)
-                                if deco_name:
-                                    self.device_repo.update_device_metadata(device['device_id'], friendly_name=deco_name)
-                                vendor = self.oui_service.lookup_vendor(normalized_mac)
-                                if vendor and vendor != "Unknown Vendor":
-                                    self.device_repo.update_device_metadata(device['device_id'], vendor_name=vendor)
+                            existing = self.get_device_by_mac(normalized_mac) or {}
+                            device, is_new = self._see_device(
+                                normalized_mac, client_ip or existing.get('current_ip'), 'deco'
+                            )
+                            self._set_scanned_name(device, None, deco_name)
+                            if is_new:
                                 scan_results['devices_added'] += 1
-
-                            online_macs.add(normalized_mac)
                             scan_results['deco_online'] += 1
                         else:
                             # Device was found by ARP scan — still sync Deco name if missing
-                            if deco_name:
-                                existing = self.get_device_by_mac(normalized_mac)
-                                if existing and not existing.get('friendly_name'):
-                                    self.device_repo.update_device_metadata(existing['device_id'], friendly_name=deco_name)
+                            existing = self.get_device_by_mac(normalized_mac)
+                            if existing:
+                                self._set_scanned_name(existing, None, deco_name)
+                        seen.setdefault(normalized_mac, set()).add('deco')
 
                     logger.info(f"Deco supplement: {scan_results['deco_online']} additional devices marked online")
                 except Exception as e:
+                    failed.add('deco')
                     logger.warning(f"Deco client list supplement failed: {e}")
 
                 # 2026-03-10: Also mark Deco node MACs as online — they're routers, not clients,
@@ -970,7 +1000,10 @@ class NetworkDeviceService:
                         self._deco_node_macs_cache = fresh_macs
                     # Always add to online_macs — use cached MACs if topology returned nothing
                     node_macs_to_use = fresh_macs or self._deco_node_macs_cache
-                    online_macs.update(node_macs_to_use)
+                    if not fresh_macs:
+                        failed.add('deco')
+                    for node_mac in node_macs_to_use:
+                        seen.setdefault(node_mac, set()).add('deco')
                     logger.info(f"Deco node MACs added to online set: {len(node_macs_to_use)} nodes")
 
                     # Sync Deco node names to network_devices.friendly_name
@@ -997,6 +1030,7 @@ class NetworkDeviceService:
                             )
                             logger.info(f"Synced Deco node name '{node_name}' to device {normalized}")
                 except Exception as e:
+                    failed.add('deco')
                     logger.debug(f"Failed to fetch Deco node MACs for online set: {e}")
 
             # 2026-03-11: Also check Chester 5G router reachability — it's the gateway
@@ -1005,6 +1039,8 @@ class NetworkDeviceService:
                 from routes.chester import chester_service as _chester_svc
                 if _chester_svc:
                     chester_status = _chester_svc.get_router_status()
+                    if not (chester_status and chester_status.get("board")):
+                        failed.add('router')
                     if chester_status and chester_status.get("board"):
                         # Chester is responding — find its MAC from DB or known value
                         chester_mac_raw = chester_status["board"].get("mac", "")
@@ -1012,15 +1048,22 @@ class NetworkDeviceService:
                             mac_clean = chester_mac_raw.lower().replace("-", "").replace(":", "").replace(" ", "")
                             if len(mac_clean) == 12:
                                 chester_mac = ":".join(mac_clean[i:i+2] for i in range(0, 12, 2))
-                                online_macs.add(chester_mac)
                                 # Also update IP and last_seen
                                 chester_ip = chester_status.get("ipv4_addr") or "192.168.12.1"
-                                self.create_or_update_device(chester_mac, chester_ip)
+                                self._see_device(chester_mac, chester_ip, 'chester')
+                                seen.setdefault(chester_mac, set()).add('router')
                                 logger.info(f"Chester 5G router confirmed online: {chester_mac}")
             except Exception as e:
+                failed.add('router')
                 logger.debug(f"Chester reachability check failed: {e}")
 
+            if router_online:
+                failed.discard('local')  # the router's table covers what ARP missed
+            online_macs = set(seen)
             scan_results['devices_found'] = len(online_macs)
+            for mac, sources in seen.items():
+                self._seen_by[mac] = sources
+                self._held_scans.pop(mac, None)
 
             # 2026-03-14: Detect state transitions and create events
             # Track devices that came online vs were already online
@@ -1037,16 +1080,19 @@ class NetworkDeviceService:
 
             for device in all_online:
                 if device['mac_address'] not in online_macs:
-                    # Device was online but is now offline
-                    self.mark_offline(device['device_id'])
-                    devices_now_offline.append(device)
-                    scan_results['devices_offline'] += 1
-                    # Record disconnected event
-                    self._record_device_event(
+                    if self._keep_online(device['mac_address'], failed):
+                        continue
+                    # Alert before the status change: if either write fails, the
+                    # device stays online and the next scan tries again.
+                    if not self._record_device_event(
                         device['device_id'],
                         'disconnected',
                         f"Device went offline (was {device.get('friendly_name') or device.get('mac_address')})"
-                    )
+                    ):
+                        continue
+                    self.mark_offline(device['device_id'])
+                    devices_now_offline.append(device)
+                    scan_results['devices_offline'] += 1
 
             # Also check for devices that just came online (were offline but in online_macs)
             all_offline = [] if skip_transitions else self.list_offline_devices()
