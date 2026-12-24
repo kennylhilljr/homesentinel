@@ -178,7 +178,7 @@ The import refuses to run if a database is already installed. Logs are in `~/Lib
 
 A device that fails to connect twice in a row is skipped for 60 seconds. Deco, Chester and HiBoost requests that fail for that reason answer 503 during that time, and the next call after it tries the device again.
 
-HiBoost is on by default. To install with it off, run `HIBOOST_ENABLED=false ./scripts/install-macos-runtime.sh`. Later installs keep that choice until you pass another value.
+HiBoost is on by default. To install with it off, run `HIBOOST_ENABLED=false ./scripts/install-macos-runtime.sh`. Later installs keep that choice until you pass another value. `HOME_LATENCY_MS` works the same way: it is the gateway ping time, in milliseconds, under which the Mac counts as home (3 by default). Raise it if scans pause while you are at home.
 
 ## Configuration
 
